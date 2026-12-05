@@ -424,9 +424,11 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: "Query required" }, { status: 400 });
   }
 
-  // 1. Direct Exact & Substring Match in Verified Studio Dictionary
+  // 1. Direct Exact Match in Verified Studio Dictionary (NEVER match title-only if an artist was provided!)
+  const primaryCleanArtist = cleanString(artistParam.split(/,|&|feat\.|ft\.| x /i)[0] || artistParam);
   const exactKey = `${cleanArtist} ${pureTitle}`.trim();
-  if (VERIFIED_MAP[exactKey]) {
+  const primaryExactKey = `${primaryCleanArtist} ${pureTitle}`.trim();
+  if (cleanArtist && VERIFIED_MAP[exactKey]) {
     return NextResponse.json({
       videoId: VERIFIED_MAP[exactKey],
       candidates: [VERIFIED_MAP[exactKey]],
@@ -435,7 +437,16 @@ export async function GET(request: NextRequest) {
     });
   }
 
-  if (pureTitle && VERIFIED_MAP[pureTitle]) {
+  if (primaryCleanArtist && VERIFIED_MAP[primaryExactKey]) {
+    return NextResponse.json({
+      videoId: VERIFIED_MAP[primaryExactKey],
+      candidates: [VERIFIED_MAP[primaryExactKey]],
+      source: "verified-primary-exact",
+      query: fullClean
+    });
+  }
+
+  if (!cleanArtist && pureTitle && VERIFIED_MAP[pureTitle]) {
     return NextResponse.json({
       videoId: VERIFIED_MAP[pureTitle],
       candidates: [VERIFIED_MAP[pureTitle]],
@@ -444,7 +455,7 @@ export async function GET(request: NextRequest) {
     });
   }
 
-  if (VERIFIED_MAP[fullClean]) {
+  if (!cleanArtist && VERIFIED_MAP[fullClean]) {
     return NextResponse.json({
       videoId: VERIFIED_MAP[fullClean],
       candidates: [VERIFIED_MAP[fullClean]],

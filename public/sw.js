@@ -1,7 +1,7 @@
 // Brnsic PWA Service Worker v4.1 (Instant Live OTA Updates & Bulletproof Offline Fallback)
 // Provides offline media fallback, prevents TypeError Response conversion, and instant asset cache invalidation
 
-const CACHE_NAME = "brnsic-cache-v4.1";
+const CACHE_NAME = "brnsic-cache-v4.2";
 const STATIC_ASSETS = [
   "/",
   "/manifest.json",
@@ -10,7 +10,8 @@ const STATIC_ASSETS = [
   "/splash-logo.png",
   "/brnsic-loader-logo.png",
   "/icon-192.png",
-  "/icon-512.png"
+  "/icon-512.png",
+  "/audio/silence.wav"
 ];
 
 self.addEventListener("install", (event) => {
