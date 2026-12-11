@@ -2,6 +2,8 @@
 
 import React, { useState, useEffect, useRef, useMemo, useSyncExternalStore } from "react";
 import { createPlaybackClock, PlaybackTime } from "@/lib/playback-clock";
+import { audioTracks, getPackagedAudio, searchPackagedAudio } from "@/lib/hls/library";
+import { hlsQueueUrl, locateAudioTrack, planAudioQueue } from "@/lib/hls/queue";
 import type { SafeUser } from "@/lib/auth";
 import {
   buildUserTasteVector,
@@ -2072,6 +2074,20 @@ export default function BrnsicMusicPage() {
   const consecutiveErrorsRef = useRef<number>(0);
 
   const handleTrackEnded = (source = "unknown") => {
+    if (packagedPlaybackRef.current) {
+      const audio = nativeAudioRef.current;
+      if (!audio?.ended || hasTriggeredEndRef.current || isUserExplicitlyPausedRef.current) return;
+      syncPackagedClock(audio.currentTime);
+      hasTriggeredEndRef.current = true;
+      const hasNext = activeQueueIndexRef.current + 1 < activeQueueRef.current.length;
+      if (hasNext || repeatModeRef.current !== "off" || isAlbumLoopModeRef.current || sleepTimerEndOfTrackRef.current) {
+        playNextSongRef.current(false);
+      } else {
+        isPlayingRef.current = false;
+        setIsPlaying(false);
+      }
+      return;
+    }
     const elapsed = Date.now() - lastTrackChangeTimeRef.current;
     // CRITICAL ANTI-SKIPPING SHIELD:
     // A music track cannot legitimately end within 6 seconds of starting/switching!
@@ -2091,6 +2107,12 @@ export default function BrnsicMusicPage() {
   const ytPlayerRef = useRef<any>(null);
   const nativeAudioRef = useRef<HTMLAudioElement | null>(null);
   const playbackModeRef = useRef<"audio" | "youtube">("audio");
+  const packagedPlaybackRef = useRef<(ReturnType<typeof planAudioQueue<Track>> & {
+    index: number;
+    hls: boolean;
+    resumePosition: number;
+  }) | null>(null);
+  const hlsFailedRef = useRef(false);
   const pendingFadeInRef = useRef<boolean>(false);
   const isAudioUnlockedRef = useRef<boolean>(false);
   const isUnlockingAudioRef = useRef<boolean>(false);
@@ -2268,7 +2290,7 @@ export default function BrnsicMusicPage() {
       if (!isPlayingRef.current || nativeAudioRef.current?.readyState === HTMLMediaElement.HAVE_CURRENT_DATA) return;
       const nextCandidates = activeQueue.slice(activeQueueIndex + 1, activeQueueIndex + 2);
       nextCandidates.forEach((track) => {
-        if (!track || !track.title) return;
+        if (!track || !track.title || getPackagedAudio(track.id)) return;
         const cacheKey = `${(track.artist || "").toLowerCase().trim()}::${track.title.toLowerCase().trim()}`;
         const existingVid =
           track.youtubeId ||
@@ -2553,7 +2575,7 @@ export default function BrnsicMusicPage() {
             if (parsed.artist) {
               const isNetOnline = typeof navigator === "undefined" || navigator.onLine;
               if (isNetOnline) {
-                if (!parsed.youtubeId) {
+                if (!parsed.youtubeId && !getPackagedAudio(parsed.id)) {
                   fetch(`/api/youtube?artist=${encodeURIComponent(parsed.artist)}&title=${encodeURIComponent(parsed.title)}`)
                     .then((r) => r.json())
                     .then((d) => {
@@ -3136,8 +3158,8 @@ export default function BrnsicMusicPage() {
         const expectedVid = currentTarget?.youtubeId || (currentTarget ? getVerifiedVideoId(currentTarget.title, currentTarget.artist) : null);
         if (
           !hasSessionPlaybackStartedRef.current ||
-          !activeVideoIdRef.current ||
-          (expectedVid && activeVideoIdRef.current !== expectedVid)
+          (!packagedPlaybackRef.current && (!activeVideoIdRef.current ||
+          (expectedVid && activeVideoIdRef.current !== expectedVid)))
         ) {
           hasSessionPlaybackStartedRef.current = true;
           if (currentTarget) {
@@ -4776,6 +4798,105 @@ export default function BrnsicMusicPage() {
     };
   }, []);
 
+  function syncPackagedClock(seconds: number) {
+    const playback = packagedPlaybackRef.current;
+    if (!playback || !Number.isFinite(seconds)) return;
+    const { index, position } = locateAudioTrack(playback.entries, seconds);
+    if (index !== playback.index) {
+      playback.index = index;
+      const track = playback.entries[index].track;
+      currentTrackRef.current = track;
+      setCurrentTrack(track);
+      const queueIndex = activeQueueRef.current.findIndex((item) => item.id === track.id);
+      if (queueIndex >= 0) {
+        activeQueueIndexRef.current = queueIndex;
+        setActiveQueueIndex(queueIndex);
+      }
+      try {
+        localStorage.setItem("brnsic_cached_track", JSON.stringify(track));
+      } catch {}
+    }
+    currentTimeRef.current = position;
+    if (!document.hidden) playbackClock.set(position);
+  }
+
+  function getPackagedRepeatMode() {
+    if (sleepTimerEndOfTrackRef.current) return "off";
+    return repeatModeRef.current === "off" && isAlbumLoopModeRef.current
+      ? "all"
+      : repeatModeRef.current;
+  }
+
+  function canUseHls(audio: HTMLAudioElement) {
+    return isIOSClient() && !hlsFailedRef.current && !sleepTimerEndOfTrackRef.current &&
+      Boolean(audio.canPlayType("application/vnd.apple.mpegurl"));
+  }
+
+  function configurePackagedAudioSession() {
+    if (!packagedPlaybackRef.current) return;
+    const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
+    try {
+      if (session) session.type = "playback";
+    } catch {}
+  }
+
+  function playPackagedSource(track: Track, position: number, shouldPlay: boolean) {
+    const media = getPackagedAudio(track.id);
+    const audio = nativeAudioRef.current;
+    if (!media || !audio) return;
+    const hls = canUseHls(audio);
+    const plan = planAudioQueue(track, activeQueueRef.current, activeQueueIndexRef.current, getPackagedRepeatMode(), hls);
+    const playback = { ...plan, hls, index: 0, resumePosition: position };
+    packagedPlaybackRef.current = playback;
+    activeVideoIdRef.current = null;
+    pendingVideoIdRef.current = null;
+    pendingFadeInRef.current = false;
+    isUnlockingAudioRef.current = false;
+    hasSessionPlaybackStartedRef.current = true;
+    playbackModeRef.current = "audio";
+    hasTriggeredEndRef.current = false;
+    audio.muted = isMutedRef.current;
+    if (!isIOSClient()) audio.volume = isMutedRef.current ? 0 : volumeRef.current;
+    audio.loop = plan.loop;
+    audio.src = hls ? hlsQueueUrl(plan.entries.map((entry) => entry.track.id)) : media.url;
+    audio.load();
+    if (position > 0) {
+      audio.currentTime = Math.min(position, Math.max(0, plan.entries[0].duration - 0.05));
+    }
+    setIsLoadingSong(shouldPlay);
+    if (!shouldPlay) return;
+
+    configurePackagedAudioSession();
+    audio.play().catch((error) => {
+      if (packagedPlaybackRef.current !== playback || error.name === "AbortError" || audio.error) return;
+      setIsLoadingSong(false);
+      setIsPlaying(false);
+      isPlayingRef.current = false;
+      showToast("Ketuk Putar untuk melanjutkan audio.");
+    });
+  }
+
+  // Queue edits and repeat changes affect the remainder of the current stream.
+  useEffect(() => {
+    const playback = packagedPlaybackRef.current;
+    const audio = nativeAudioRef.current;
+    const track = currentTrackRef.current;
+    if (!playback || !audio || !track) return;
+    const trackIndex = activeQueue.findIndex((item) => item.id === track.id);
+    const next = planAudioQueue(track, activeQueue, trackIndex, getPackagedRepeatMode(), canUseHls(audio));
+    const previous = playback.entries.slice(playback.index);
+    if (playback.loop) previous.push(...playback.entries.slice(0, playback.index));
+    if (next.loop === playback.loop && playback.hls === canUseHls(audio) &&
+        next.entries.length === previous.length && next.entries.every((entry, index) => entry.track.id === previous[index].track.id)) return;
+    if (audio.ended) return;
+    const position = audio.readyState >= HTMLMediaElement.HAVE_METADATA
+      ? Math.max(0, audio.currentTime - playback.entries[playback.index].start)
+      : playback.resumePosition;
+    const shouldPlay = !audio.paused && !isUserExplicitlyPausedRef.current;
+    activeQueueIndexRef.current = Math.max(0, trackIndex);
+    playPackagedSource(track, position, shouldPlay);
+  }, [activeQueue, repeatMode, isAlbumLoopMode, sleepTimerEndOfTrack]);
+
   // 6. Native <audio> Event Listeners & Optimized Time Polling
   useEffect(() => {
     const element = nativeAudioRef.current;
@@ -4852,15 +4973,18 @@ export default function BrnsicMusicPage() {
       if (typeof window !== "undefined" && "mediaSession" in navigator) {
         try {
           navigator.mediaSession.playbackState = "playing";
+          const packaged = packagedPlaybackRef.current;
+          const entry = packaged?.entries[packaged.index];
+          const duration = entry?.duration ?? audioEl.duration;
           if (
             "setPositionState" in navigator.mediaSession &&
-            isFinite(audioEl.duration) &&
-            audioEl.duration > 5
+            isFinite(duration) &&
+            duration > 5
           ) {
             navigator.mediaSession.setPositionState({
-              duration: audioEl.duration,
+              duration,
               playbackRate: 1,
-              position: Math.min(audioEl.duration, Math.max(0, audioEl.currentTime || 0))
+              position: Math.min(duration, Math.max(0, (audioEl.currentTime || 0) - (entry?.start ?? 0)))
             });
           }
         } catch (e) {}
@@ -4905,6 +5029,21 @@ export default function BrnsicMusicPage() {
       if (!canRecover() || !audioEl.error || audioEl.error.code === MediaError.MEDIA_ERR_ABORTED) return;
       clearBufferTimer();
       if (audioEl.error.code === MediaError.MEDIA_ERR_NETWORK && retryCurrentStream()) return;
+      const packaged = packagedPlaybackRef.current;
+      if (packaged) {
+        if (packaged.hls) {
+          hlsFailedRef.current = true;
+          const { index, position } = locateAudioTrack(packaged.entries,
+            audioEl.readyState >= HTMLMediaElement.HAVE_METADATA
+              ? audioEl.currentTime
+              : packaged.entries[packaged.index].start + currentTimeRef.current);
+          syncPackagedClock(packaged.entries[index].start + position);
+          playPackagedSource(packaged.entries[index].track, position, true);
+        } else {
+          pauseAfterBuffering();
+        }
+        return;
+      }
       const reqId = playRequestIdRef.current;
       if (fallbackTriggeredReqIdRef.current === reqId) return;
       fallbackTriggeredReqIdRef.current = reqId;
@@ -4963,6 +5102,12 @@ export default function BrnsicMusicPage() {
       if (!track) return;
       if (playbackModeRef.current === "audio" && nativeAudioRef.current) {
         const audioEl = nativeAudioRef.current;
+        if (packagedPlaybackRef.current) {
+          if (audioEl.readyState >= HTMLMediaElement.HAVE_METADATA && !audioEl.seeking) {
+            syncPackagedClock(audioEl.currentTime);
+          }
+          return;
+        }
         if (!audioEl.paused || audioEl.readyState >= 2) {
           const exactSeconds = audioEl.currentTime;
           if (typeof exactSeconds === "number" && !isNaN(exactSeconds)) {
@@ -5081,10 +5226,20 @@ export default function BrnsicMusicPage() {
 
   useEffect(() => {
     const refreshPosition = () => {
-      if (!document.hidden) playbackClock.set(currentTimeRef.current);
+      if (document.hidden) return;
+      const audio = nativeAudioRef.current;
+      if (packagedPlaybackRef.current && audio && audio.readyState >= HTMLMediaElement.HAVE_METADATA) {
+        syncPackagedClock(audio.currentTime);
+      } else {
+        playbackClock.set(currentTimeRef.current);
+      }
     };
     document.addEventListener("visibilitychange", refreshPosition);
-    return () => document.removeEventListener("visibilitychange", refreshPosition);
+    window.addEventListener("pageshow", refreshPosition);
+    return () => {
+      document.removeEventListener("visibilitychange", refreshPosition);
+      window.removeEventListener("pageshow", refreshPosition);
+    };
   }, [playbackClock]);
 
   // Keep isPlayingRef in sync
@@ -5129,8 +5284,8 @@ export default function BrnsicMusicPage() {
         const expectedVid = currentTarget?.youtubeId || (currentTarget ? getVerifiedVideoId(currentTarget.title, currentTarget.artist) : null);
         if (
           !hasSessionPlaybackStartedRef.current ||
-          !activeVideoIdRef.current ||
-          (expectedVid && activeVideoIdRef.current !== expectedVid)
+          (!packagedPlaybackRef.current && (!activeVideoIdRef.current ||
+          (expectedVid && activeVideoIdRef.current !== expectedVid)))
         ) {
           hasSessionPlaybackStartedRef.current = true;
           if (currentTarget) {
@@ -5139,9 +5294,14 @@ export default function BrnsicMusicPage() {
           }
         }
         if (playbackModeRef.current === "audio" && nativeAudioRef.current) {
+          if (packagedPlaybackRef.current && nativeAudioRef.current.ended) {
+            playAnySong(currentTarget, true);
+            return;
+          }
           if (!isIOSClient()) {
             nativeAudioRef.current.volume = isMutedRef.current ? 0 : Math.max(0.1, volumeRef.current);
           }
+          configurePackagedAudioSession();
           nativeAudioRef.current.play().catch(() => {});
           return;
         }
@@ -5230,14 +5390,17 @@ export default function BrnsicMusicPage() {
     lastTrackChangeTimeRef.current = Date.now();
     const currentRequestId = ++playRequestIdRef.current;
 
+    const song = normalizeSong(rawSong);
+    const packaged = getPackagedAudio(song.id);
+    packagedPlaybackRef.current = null;
+    if (nativeAudioRef.current) nativeAudioRef.current.loop = false;
+
     if (userInitiated) {
       hasUserStartedPlaybackRef.current = true;
       setHasUserStartedPlayback(true);
       // CRITICAL FOR iOS SAFARI / iPHONE PWA: Unlock <audio> synchronously BEFORE any async fetch('/api/youtube')!
-      unlockAudioInGesture();
+      if (!packaged) unlockAudioInGesture();
     }
-
-    const song = normalizeSong(rawSong);
 
     // Smoothly silence previous track right away so old song never bleeds while resolving new track
     try {
@@ -5252,7 +5415,7 @@ export default function BrnsicMusicPage() {
       if (ytPlayerRef.current && typeof ytPlayerRef.current.getPlayerState === "function") {
         const prevState = ytPlayerRef.current.getPlayerState();
         if (prevState === 1) {
-          if (isIOSClient()) {
+          if (packaged || isIOSClient()) {
             ytPlayerRef.current.pauseVideo?.();
           } else {
             fadePlayerVolume(0, 140, () => {
@@ -5305,6 +5468,13 @@ export default function BrnsicMusicPage() {
       localStorage.setItem("brnsic_cached_track", JSON.stringify(optimisticTrack));
       localStorage.setItem("brnsic_has_user_played", "true");
     } catch (e) {}
+
+    if (packaged) {
+      setRelatedQueue([]);
+      isUserExplicitlyPausedRef.current = false;
+      playPackagedSource(optimisticTrack, 0, true);
+      return;
+    }
 
     // Fetch related songs asynchronously (skipped when handlePlaySingleSongWithRadio handles it directly)
     if (!skipRelatedFetch) {
@@ -5942,7 +6112,7 @@ export default function BrnsicMusicPage() {
       hasTriggeredEndRef.current = false;
       if (playbackModeRef.current === "audio" && nativeAudioRef.current) {
         try {
-          nativeAudioRef.current.currentTime = 0;
+          nativeAudioRef.current.currentTime = packagedPlaybackRef.current?.entries[packagedPlaybackRef.current.index].start ?? 0;
           nativeAudioRef.current.play().catch(() => {});
         } catch (e) {}
       } else if (ytPlayerRef.current && typeof ytPlayerRef.current.seekTo === "function") {
@@ -6204,7 +6374,7 @@ export default function BrnsicMusicPage() {
       hasTriggeredEndRef.current = false;
       if (playbackModeRef.current === "audio" && nativeAudioRef.current) {
         try {
-          nativeAudioRef.current.currentTime = 0;
+          nativeAudioRef.current.currentTime = packagedPlaybackRef.current?.entries[packagedPlaybackRef.current.index].start ?? 0;
           if (!isPlayingRef.current) nativeAudioRef.current.play().catch(() => {});
         } catch (e) {}
       } else if (ytPlayerRef.current && typeof ytPlayerRef.current.seekTo === "function") {
@@ -6236,6 +6406,7 @@ export default function BrnsicMusicPage() {
   };
 
   const handleClearSearch = () => {
+    latestSearchQueryRef.current = "";
     setSearchQuery("");
     setSearchResults([]);
     setSearchTopResult(null);
@@ -6262,6 +6433,19 @@ export default function BrnsicMusicPage() {
     setCurrentView("search");
     if (typeof window !== "undefined" && window.innerWidth < 768) {
       setMobileNavTab("search");
+    }
+
+    latestSearchQueryRef.current = trimmed;
+    const packaged = searchPackagedAudio(trimmed);
+    if (packaged.length) {
+      setSearchResults(packaged);
+      setSearchTopResult(packaged[0]);
+      setSearchArtists([]);
+      setSearchAlbums([]);
+      setSearchSuggestions([]);
+      setSearchCorrectedQuery(null);
+      setIsSearching(false);
+      return;
     }
 
     // 1. Instant 0ms Client-Side Fuzzy Matching (No waiting for network!)
@@ -6441,6 +6625,12 @@ export default function BrnsicMusicPage() {
   const playSearchedSong = (song: any, index: number) => {
     hasUserStartedPlaybackRef.current = true;
     setHasUserStartedPlayback(true);
+    const packaged = getPackagedAudio(song.id ?? song.trackId);
+    if (packaged) {
+      const library = audioTracks.map((track) => ({ ...track, cover: "/app-icon.png" }));
+      handlePlayFromList(packaged, library, library.findIndex((track) => track.id === packaged.id));
+      return;
+    }
     // Build an intelligent radio queue of related songs by this artist & recommendations,
     // instead of playing only other songs matching the raw search query keyword!
     handlePlaySingleSongWithRadio(song);
@@ -6472,8 +6662,8 @@ export default function BrnsicMusicPage() {
     const expectedVid = currentTarget?.youtubeId || (currentTarget ? getVerifiedVideoId(currentTarget.title, currentTarget.artist) : null);
     if (
       !hasSessionPlaybackStartedRef.current ||
-      !activeVideoIdRef.current ||
-      (expectedVid && activeVideoIdRef.current !== expectedVid)
+      (!packagedPlaybackRef.current && (!activeVideoIdRef.current ||
+      (expectedVid && activeVideoIdRef.current !== expectedVid)))
     ) {
       hasSessionPlaybackStartedRef.current = true;
       if (currentTarget) {
@@ -6514,10 +6704,15 @@ export default function BrnsicMusicPage() {
               (window as any).BrnsicNative.resumeAudio();
             } catch (e) {}
           }
+          if (packagedPlaybackRef.current && audioEl.ended) {
+            playAnySong(currentTarget, true);
+            return;
+          }
           audioEl.muted = isMutedRef.current;
           if (!isIOSClient()) {
             audioEl.volume = isMutedRef.current ? 0 : Math.max(0.1, volumeRef.current);
           }
+          configurePackagedAudioSession();
           audioEl.play().catch(() => {});
         }
       } catch (e) {
@@ -6577,6 +6772,8 @@ export default function BrnsicMusicPage() {
   };
 
   const getActiveDuration = () => {
+    const packaged = packagedPlaybackRef.current;
+    if (packaged) return packaged.entries[packaged.index].duration;
     if (playbackModeRef.current === "audio" && nativeAudioRef.current) {
       const d = nativeAudioRef.current.duration;
       if (typeof d === "number" && !isNaN(d) && isFinite(d) && d > 5) return Math.round(d);
@@ -6602,7 +6799,8 @@ export default function BrnsicMusicPage() {
     }
     if (playbackModeRef.current === "audio" && nativeAudioRef.current) {
       try {
-        nativeAudioRef.current.currentTime = safeSec;
+        const packaged = packagedPlaybackRef.current;
+        nativeAudioRef.current.currentTime = safeSec + (packaged?.entries[packaged.index].start ?? 0);
       } catch (e) {}
     } else if (ytPlayerRef.current && typeof ytPlayerRef.current.seekTo === "function") {
       ytPlayerRef.current.seekTo(safeSec, true);
@@ -6620,24 +6818,9 @@ export default function BrnsicMusicPage() {
   handleSeekSecondsRef.current = handleSeekSeconds;
 
   const handleSeekFromClientX = (clientX: number, rect: DOMRect) => {
+    if (rect.width <= 0) return;
     const clickX = Math.max(0, Math.min(rect.width, clientX - rect.left));
-    const pct = clickX / rect.width;
-    const totalDuration = getActiveDuration();
-    const targetSeconds = Math.round(pct * totalDuration);
-    currentTimeRef.current = targetSeconds;
-    playbackClock.set(targetSeconds);
-    if (typeof window !== "undefined" && (window as any).BrnsicNative?.seekAudio) {
-      try {
-        (window as any).BrnsicNative.seekAudio(Math.round(targetSeconds * 1000));
-      } catch (e) {}
-    }
-    if (playbackModeRef.current === "audio" && nativeAudioRef.current) {
-      try {
-        nativeAudioRef.current.currentTime = targetSeconds;
-      } catch (e) {}
-    } else if (ytPlayerRef.current && typeof ytPlayerRef.current.seekTo === "function") {
-      ytPlayerRef.current.seekTo(targetSeconds, true);
-    }
+    handleSeekSeconds(Math.round((clickX / rect.width) * getActiveDuration()));
   };
 
   const handleSeek = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -9104,6 +9287,14 @@ export default function BrnsicMusicPage() {
                           {/* 1. TOP RESULT & TOP SONGS SPLIT */}
                           <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
                             {/* TOP RESULT CARD */}
+                            {getPackagedAudio(searchTopResult?.trackId) && (
+                              <p className="col-span-12 text-xs text-[#b3b3b3]">
+                                Rekaman oleh Kevin MacLeod dari{" "}
+                                <a className="underline" href="https://incompetech.com/music/royalty-free/" target="_blank" rel="noreferrer">Incompetech</a>
+                                {" · "}<a className="underline" href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>
+                                {" · Dikemas ulang untuk streaming."}
+                              </p>
+                            )}
                             {searchTopResult && (
                               <div className="col-span-12 md:col-span-5 flex flex-col gap-2">
                                 <span className="text-xs font-black uppercase tracking-wider text-white/50">

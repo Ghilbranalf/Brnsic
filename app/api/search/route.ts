@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { searchPackagedAudio } from "@/lib/hls/library";
 
 export const dynamic = "force-dynamic";
 
@@ -341,6 +342,19 @@ export async function GET(request: Request) {
   }
 
   const queryRaw = q.trim();
+  const packaged = searchPackagedAudio(queryRaw);
+  if (packaged.length > 0) {
+    return NextResponse.json({
+      songs: packaged,
+      results: packaged,
+      topResult: packaged[0],
+      artists: [],
+      albums: [],
+      suggestions: [],
+      correctedQuery: null,
+    });
+  }
+
   const queryClean = normalizeText(queryRaw);
 
   // 1. Safe Typo / Alias Resolution (NEVER hijack valid short words or different song titles)
