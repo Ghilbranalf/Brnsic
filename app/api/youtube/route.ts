@@ -35,8 +35,8 @@ const VERIFIED_MAP: Record<string, string> = {
   "only siji 6sentani": "iQ7gbcjob3w",
 
   // Sal Priadi (100% Pure Label Studio Master)
-  "sal priadi gala bunga matahari": "kv2WIY8RLQQ",
-  "gala bunga matahari": "kv2WIY8RLQQ",
+  "sal priadi gala bunga matahari": "gu6rT1Jelis",
+  "gala bunga matahari": "gu6rT1Jelis",
   "sal priadi dari planet lain": "Xd-L2O4taPI",
   "dari planet lain": "Xd-L2O4taPI",
   "sal priadi mesra mesraannya kecil kecilan dulu": "cezEWo5WlIE",

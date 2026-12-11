@@ -9,9 +9,8 @@ export interface LyricsResult {
   hasLyrics: boolean;
 }
 
-// High-Precision Curated Synced Lyrics (0ms instant response, studio-accurate timestamps)
-export const CURATED_LYRICS: Record<string, LyricLine[]> = {
-  "gala bunga matahari": [
+const CURATED_LYRICS: Record<string, LyricLine[]> = {
+  "sal priadi::gala bunga matahari": [
     { time: 0, text: "(Intro Piano)" },
     { time: 1.89, text: "Mungkinkah" },
     { time: 3.74, text: "Mungkinkah" },
@@ -56,7 +55,7 @@ export const CURATED_LYRICS: Record<string, LyricLine[]> = {
     { time: 187.19, text: "Kau mampir hari ini?" },
     { time: 191.65, text: "Bila tidak sekarang, janji kita pasti 'kan bertemu lagi" }
   ],
-  "satu bulan": [
+  "bernadya::satu bulan": [
     { time: 0, text: "(Intro Gitar Akustik)" },
     { time: 7.80, text: "Belum ada satu bulan" },
     { time: 12.91, text: "Ku yakin masih ada sisa wangiku di bajumu" },
@@ -89,7 +88,7 @@ export const CURATED_LYRICS: Record<string, LyricLine[]> = {
     { time: 170.25, text: "Kalau bisa jangan buru-buru, kalau bisa jangan ada dulu" },
     { time: 189.97, text: "(Outro)" }
   ],
-  "untungnya hidup harus tetap berjalan": [
+  "bernadya::untungnya hidup harus tetap berjalan": [
     { time: 0, text: "(Intro Piano)" },
     { time: 7.20, text: "Persoalan yang kemarin belum selesai" },
     { time: 11.50, text: "Muncul lagi hal baru yang buat lelah" },
@@ -100,7 +99,7 @@ export const CURATED_LYRICS: Record<string, LyricLine[]> = {
     { time: 48.00, text: "Kuselami setiap duka yang datang menyapa" },
     { time: 55.60, text: "Kuyakini kelak bahagia akan tiba pada waktunya" }
   ],
-  "tampar": [
+  "juicy luicy::tampar": [
     { time: 0, text: "(Intro)" },
     { time: 9.80, text: "Hujan samarkan derasnya" },
     { time: 14.10, text: "Tutup air mata" },
@@ -112,7 +111,7 @@ export const CURATED_LYRICS: Record<string, LyricLine[]> = {
     { time: 43.40, text: "Bila masih merindukanmu" },
     { time: 48.10, text: "Yang telah jauh berlalu" }
   ],
-  "dari planet lain": [
+  "sal priadi::dari planet lain": [
     { time: 0, text: "(Intro)" },
     { time: 8.50, text: "Sepertinya kau memang dari planet yang lain" },
     { time: 15.20, text: "Dikirim ke bumi untuk orang-orang sepertiku" },
@@ -121,7 +120,7 @@ export const CURATED_LYRICS: Record<string, LyricLine[]> = {
     { time: 38.40, text: "Bila nanti kita tua bersama" },
     { time: 45.90, text: "Kan ku ceritakan kisah kita pada semesta" }
   ],
-  "evaluasi": [
+  "hindia::evaluasi": [
     { time: 0, text: "(Intro)" },
     { time: 10.20, text: "Biar tenang hatimu" },
     { time: 15.10, text: "Perjalanan masih jauh" },
@@ -131,7 +130,7 @@ export const CURATED_LYRICS: Record<string, LyricLine[]> = {
     { time: 37.80, text: "Bertemu di belanga cinta yang sama" },
     { time: 45.10, text: "Tutup harimu dengan senyuman" }
   ],
-  "berdansalah karir ini tak ada artinya": [
+  "hindia::berdansalah karir ini tak ada artinya": [
     { time: 0, text: "(Intro Music)" },
     { time: 19.42, text: "Besok coba kau izin pulang cepat" },
     { time: 23.31, text: "Bilang saja siapa sedang sakit" },
@@ -187,7 +186,7 @@ export const CURATED_LYRICS: Record<string, LyricLine[]> = {
     { time: 215.26, text: "Hidup ini tak ada artinya" },
     { time: 220.00, text: "(Outro)" }
   ],
-  "berdansalah": [
+  "hindia::berdansalah": [
     { time: 0, text: "(Intro Music)" },
     { time: 19.42, text: "Besok coba kau izin pulang cepat" },
     { time: 23.31, text: "Bilang saja siapa sedang sakit" },
@@ -243,7 +242,7 @@ export const CURATED_LYRICS: Record<string, LyricLine[]> = {
     { time: 215.26, text: "Hidup ini tak ada artinya" },
     { time: 220.00, text: "(Outro)" }
   ],
-  "berhenti di kamu": [
+  "anji::berhenti di kamu": [
     { time: 0, text: "(Intro)" },
     { time: 14.41, text: "Tiap aku mendengar suara kamu" },
     { time: 21.70, text: "Rasanya mau bilang iya maafkan kamu" },
@@ -266,7 +265,7 @@ export const CURATED_LYRICS: Record<string, LyricLine[]> = {
     { time: 174.90, text: "Hatiku berhenti di kamu" },
     { time: 188.00, text: "(Outro)" }
   ],
-  "dan": [
+  "sheila on 7::dan": [
     { time: 0, text: "(Intro Gitar)" },
     { time: 10.50, text: "Dan bila esok datang kembali" },
     { time: 16.20, text: "Seperti sedia kala di mana kau bisa bercanda" },
@@ -281,7 +280,7 @@ export const CURATED_LYRICS: Record<string, LyricLine[]> = {
     { time: 78.50, text: "Dan ku mohon jangan simpan dukamu sendiri" },
     { time: 86.20, text: "Berbagilah cerita bersamaku" }
   ],
-  "sephia": [
+  "sheila on 7::sephia": [
     { time: 0, text: "(Intro)" },
     { time: 14.80, text: "Hey Sephia" },
     { time: 19.50, text: "Malam ini ku takkan datang" },
@@ -344,24 +343,11 @@ export async function fetchRealLyrics(
   }
 
   const { cleanTitle, primaryTitle, lowerPrimary } = extractTitleParts(cleanRawTitle);
-  const cacheKey = `${cleanArtist.toLowerCase()}::${lowerPrimary}`;
+  const cacheKey = `${cleanArtist.toLowerCase()}::${cleanTitle.toLowerCase()}::${Math.round(duration)}`;
 
   const cached = lyricsCache.get(cacheKey);
   if (cached && cached.expires > Date.now()) {
     return cached.result;
-  }
-
-  // 1. Check curated exact-matched lyrics first (0ms)
-  for (const [key, lyricsList] of Object.entries(CURATED_LYRICS)) {
-    if (
-      lowerPrimary === key ||
-      cleanTitle.toLowerCase() === key ||
-      (lowerPrimary.startsWith(key) && lowerPrimary.length - key.length <= 3)
-    ) {
-      const result: LyricsResult = { lyrics: lyricsList, synced: true, hasLyrics: true };
-      lyricsCache.set(cacheKey, { result, expires: Date.now() + CACHE_TTL_MS });
-      return result;
-    }
   }
 
   const fetchHeaders = {
@@ -424,37 +410,30 @@ export async function fetchRealLyrics(
       durationScore = 10;
     }
 
-    const syncBonus = candidate.syncedLyrics ? 15 : 0;
+    const syncBonus = candidate.syncedLyrics && durationMatches(candidate.duration) ? 15 : 0;
     return { total: titleScore + artistScore + durationScore + syncBonus, artistScore };
   };
 
-  const parseLrc = (lrcString: string, candidateDuration?: number): LyricLine[] => {
+  const durationMatches = (candidateDuration: number) => Number.isFinite(candidateDuration) &&
+    Math.abs(duration - candidateDuration) <= 3;
+  const parseLrc = (lrcString: string): LyricLine[] => {
     const lines = lrcString.split("\n");
     const parsed: LyricLine[] = [];
-    const timeReg = /\[(\d{2}):(\d{2})(?:\.(\d{1,3}))?\]/;
-
-    let timeOffset = 0;
-    if (candidateDuration && duration > candidateDuration) {
-      const delta = duration - candidateDuration;
-      if (delta >= 2 && delta <= 15) {
-        timeOffset = delta;
-      }
-    }
+    const timeReg = /\[(\d{1,3}):([0-5]\d)(?:[.:](\d{1,3}))?\]/g;
+    const offsetMs = Number(lrcString.match(/\[offset:\s*([+-]?\d+)\s*\]/i)?.[1] || 0);
 
     lines.forEach((l: string) => {
-      const m = timeReg.exec(l);
-      if (m) {
+      const text = l.replace(timeReg, "").trim();
+      if (!text) return;
+      for (const m of Array.from(l.matchAll(timeReg))) {
         const min = parseInt(m[1], 10);
         const sec = parseInt(m[2], 10);
         const msRaw = m[3] || "0";
         const ms = parseInt(msRaw.padEnd(3, "0"), 10);
-        const text = l.replace(timeReg, "").trim();
-        if (text) {
-          parsed.push({ time: parseFloat((min * 60 + sec + ms / 1000 + timeOffset).toFixed(2)), text });
-        }
+        parsed.push({ time: Math.max(0, min * 60 + sec + (ms - offsetMs) / 1000), text });
       }
     });
-    return parsed;
+    return parsed.sort((a, b) => a.time - b.time);
   };
 
   try {
@@ -534,40 +513,16 @@ export async function fetchRealLyrics(
       } catch {}
     }
 
-    if (data && data.syncedLyrics) {
-      const parsed = parseLrc(data.syncedLyrics, data.duration);
-      if (parsed.length > 0) {
-        const result: LyricsResult = { lyrics: parsed, synced: true, hasLyrics: true };
-        lyricsCache.set(cacheKey, { result, expires: Date.now() + CACHE_TTL_MS });
-        return result;
-      }
-    }
-
-    if (data && data.plainLyrics) {
-      const lines = data.plainLyrics
-        .split("\n")
-        .map((l: string) => l.trim())
-        .filter((l: string) => l.length > 0);
-
-      if (lines.length > 0) {
-        const introSec = Math.max(5, duration * 0.08);
-        const outroSec = Math.min(duration - 5, duration * 0.92);
-        const span = Math.max(10, outroSec - introSec);
-        const step = span / lines.length;
-
-        const parsed = lines.map((text: string, i: number) => ({
-          time: parseFloat((introSec + i * step).toFixed(2)),
-          text
-        }));
-        const result: LyricsResult = { lyrics: parsed, synced: true, hasLyrics: true };
-        lyricsCache.set(cacheKey, { result, expires: Date.now() + CACHE_TTL_MS });
-        return result;
-      }
-    }
-
-    const emptyResult: LyricsResult = { lyrics: [], synced: false, hasLyrics: false };
-    lyricsCache.set(cacheKey, { result: emptyResult, expires: Date.now() + 30 * 60 * 1000 });
-    return emptyResult;
+    const parsed = data?.syncedLyrics ? parseLrc(data.syncedLyrics) : [];
+    const synced = parsed.length > 0 && durationMatches(data?.duration);
+    const plainLyrics = typeof data?.plainLyrics === "string" ? data.plainLyrics.trim() : "";
+    const lyrics = synced ? parsed : plainLyrics
+      ? plainLyrics.split("\n").map((text: string) => text.trim()).filter(Boolean).map((text: string) => ({ time: 0, text }))
+      : (parsed.length ? parsed : CURATED_LYRICS[`${cleanArtist.toLowerCase()}::${lowerPrimary}`] || [])
+        .map(({ text }) => ({ time: 0, text }));
+    const result = { lyrics, synced, hasLyrics: lyrics.length > 0 };
+    lyricsCache.set(cacheKey, { result, expires: Date.now() + (result.hasLyrics ? CACHE_TTL_MS : 30 * 60 * 1000) });
+    return result;
   } catch {
     return { lyrics: [], synced: false, hasLyrics: false };
   }

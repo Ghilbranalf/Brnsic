@@ -42,6 +42,7 @@ interface Track {
   collectionId?: number | string;
   genre?: string;
   lyrics: LyricLine[];
+  lyricsSynced?: boolean;
   isSmartRecommendation?: boolean;
 }
 
@@ -172,7 +173,7 @@ const DEFAULT_CATALOG: Track[] = [
     year: "2024",
     duration: 210,
     cover: "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/fa/a8/4c/faa84c4f-0f09-3730-6460-8c53e9dc159d/cover.jpg/600x600bb.jpg",
-    youtubeId: "kv2WIY8RLQQ",
+    youtubeId: "gu6rT1Jelis",
     plays: "290M+ Streams",
     lyrics: [
       { time: 0, text: "(Intro Piano)" },
@@ -475,7 +476,7 @@ const POPULAR_SEARCH_CATALOG = [
     album: "MARKERS AND SUCH PENS FLASHDISKS",
     cover: "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/fa/a8/4c/faa84c4f-0f09-3730-6460-8c53e9dc159d/cover.jpg/600x600bb.jpg",
     duration: 210,
-    youtubeId: "kv2WIY8RLQQ",
+    youtubeId: "gu6rT1Jelis",
     tags: ["bunga", "matahari", "gala", "matahri", "sal", "priadi", "markers"]
   },
   {
@@ -1282,11 +1283,7 @@ const normalizeSong = (raw: any): Track => {
   const youtubeId = raw.youtubeId || getVerifiedVideoId(title, artist);
   const plays = raw.plays;
   const collectionId = raw.collectionId;
-  const lyrics = Array.isArray(raw.lyrics) && raw.lyrics.length > 0 ? raw.lyrics : [
-    { time: 0, text: title },
-    { time: 4, text: artist },
-    { time: 8, text: "Menyiapkan lirik sinkron & streaming audio..." }
-  ];
+  const lyrics = trackLyrics(raw.lyrics);
 
   return {
     id,
@@ -1303,6 +1300,12 @@ const normalizeSong = (raw: any): Track => {
     isSmartRecommendation: Boolean(raw.isSmartRecommendation)
   };
 };
+
+function trackLyrics(lyrics: unknown): LyricLine[] {
+  return Array.isArray(lyrics) && !lyrics.some((line) =>
+    line?.text === "Menyiapkan lirik sinkron & streaming audio..."
+  ) ? lyrics : [];
+}
 
 // Mersenne Twister (MT19937) PRNG implementation - the exact RNG algorithm used by Spotify
 class MersenneTwister {
@@ -1538,7 +1541,7 @@ export default function BrnsicMusicPage() {
               const matched = getVerifiedVideoId(parsed.title, parsed.artist);
               if (matched) parsed.youtubeId = matched;
             }
-            return parsed;
+            return { ...parsed, lyrics: trackLyrics(parsed.lyrics) };
           }
         }
       } catch (e) {}
@@ -2109,6 +2112,9 @@ export default function BrnsicMusicPage() {
 
   // References
   const ytPlayerRef = useRef<any>(null);
+  const youtubeReadyRef = useRef(false);
+  const youtubeStartTimerRef = useRef<number>();
+  const [showYouTubeFallback, setShowYouTubeFallback] = useState(false);
   const nativeAudioRef = useRef<HTMLAudioElement | null>(null);
   const playbackModeRef = useRef<"audio" | "youtube">("audio");
   const packagedPlaybackRef = useRef<(ReturnType<typeof planAudioQueue<Track>> & {
@@ -2160,8 +2166,7 @@ export default function BrnsicMusicPage() {
       }
     } catch {}
   };
-  const consecutiveNoLyricsSkipsRef = useRef<number>(0);
-  const pendingVideoIdRef = useRef<string | null>(null);
+  const pendingYouTubeRef = useRef<{ id: string; position: number } | null>(null);
   const activeVideoIdRef = useRef<string | null>(null);
   const availableCandidatesRef = useRef<string[]>([]);
   const candidateIndexRef = useRef<number>(0);
@@ -2566,8 +2571,9 @@ export default function BrnsicMusicPage() {
               const matched = getVerifiedVideoId(parsed.title, parsed.artist);
               if (matched) parsed.youtubeId = matched;
             }
-            setCurrentTrack(parsed);
-            currentTrackRef.current = parsed;
+            const restored = { ...parsed, lyrics: trackLyrics(parsed.lyrics) };
+            setCurrentTrack(restored);
+            currentTrackRef.current = restored;
             if (parsed.artist) {
               const isNetOnline = typeof navigator === "undefined" || navigator.onLine;
               if (isNetOnline) {
@@ -3140,45 +3146,8 @@ export default function BrnsicMusicPage() {
     };
 
     (window as any).__handleNativePlaybackState = (playing: boolean) => {
-      if (!playing) {
-        isUserExplicitlyPausedRef.current = true;
-      } else {
-        isUserExplicitlyPausedRef.current = false;
-      }
-      setIsPlaying(playing);
-      isPlayingRef.current = playing;
-      if (playing) {
-        // Cold-start & Desync Guard: If player doesn't have the active video loaded for currentTrack,
-        // trigger playAnySong so the EXACT song currently displayed on the notification is resolved and played!
-        const currentTarget = currentTrackRef.current || currentTrack;
-        const expectedVid = currentTarget?.youtubeId || (currentTarget ? getVerifiedVideoId(currentTarget.title, currentTarget.artist) : null);
-        if (
-          !hasSessionPlaybackStartedRef.current ||
-          (!packagedPlaybackRef.current && (!activeVideoIdRef.current ||
-          (expectedVid && activeVideoIdRef.current !== expectedVid)))
-        ) {
-          hasSessionPlaybackStartedRef.current = true;
-          if (currentTarget) {
-            playAnySong(currentTarget, true);
-            return;
-          }
-        }
-        if (ytPlayerRef.current) {
-          try {
-            if (typeof ytPlayerRef.current.playVideo === "function") {
-              ytPlayerRef.current.playVideo();
-            }
-          } catch (e) {}
-        }
-      } else {
-        if (ytPlayerRef.current) {
-          try {
-            if (typeof ytPlayerRef.current.pauseVideo === "function") {
-              ytPlayerRef.current.pauseVideo();
-            }
-          } catch (e) {}
-        }
-      }
+      if (playing) resumeCurrentPlayback();
+      else if (!isUserExplicitlyPausedRef.current) pauseCurrentPlayback(true);
     };
 
     checkAuthSession();
@@ -4502,11 +4471,69 @@ export default function BrnsicMusicPage() {
     loadTrendingData();
   }, []);
 
-  // 5. Initialize YouTube Iframe API Once on Root Player
+  function clearYouTubeStartTimer() {
+    window.clearTimeout(youtubeStartTimerRef.current);
+    youtubeStartTimerRef.current = undefined;
+  }
+
+  function reportPlaybackFailure(message: string, waitForUser = true) {
+    clearYouTubeStartTimer();
+    isUserExplicitlyPausedRef.current = waitForUser;
+    isPlayingRef.current = false;
+    setIsPlaying(false);
+    setIsLoadingSong(false);
+    if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused";
+    showToast(message);
+  }
+
+  function waitForYouTubeStart() {
+    clearYouTubeStartTimer();
+    const request = playRequestIdRef.current;
+    youtubeStartTimerRef.current = window.setTimeout(() => {
+      if (request !== playRequestIdRef.current || isPlayingRef.current || isUserExplicitlyPausedRef.current) return;
+      pendingYouTubeRef.current = null;
+      reportPlaybackFailure("Audio belum bisa dimulai. Coba putar dari pemutar YouTube.");
+    }, 10000);
+  }
+
+  function loadYouTubeSource(player: any, id: string, position: number) {
+    activeVideoIdRef.current = id;
+    pendingYouTubeRef.current = null;
+    if (isMutedRef.current) player.mute?.();
+    else player.unMute?.();
+    if (!isIOSClient()) player.setVolume?.(Math.round(volumeRef.current * 100));
+    player.loadVideoById({ videoId: id, startSeconds: Math.max(0, position) });
+  }
+
+  function fallbackToYouTube(id: string, position = 0) {
+    const request = playRequestIdRef.current;
+    if (fallbackTriggeredReqIdRef.current === request || isUserExplicitlyPausedRef.current) return;
+    fallbackTriggeredReqIdRef.current = request;
+    playbackModeRef.current = "youtube";
+    nativeAudioRef.current?.pause();
+    pendingFadeInRef.current = false;
+    setShowYouTubeFallback(true);
+    isPlayingRef.current = false;
+    setIsPlaying(false);
+    setIsLoadingSong(true);
+    waitForYouTubeStart();
+    if (youtubeReadyRef.current && ytPlayerRef.current) {
+      try {
+        loadYouTubeSource(ytPlayerRef.current, id, position);
+      } catch {
+        reportPlaybackFailure("Audio belum bisa dimulai. Coba putar dari pemutar YouTube.");
+      }
+    } else {
+      pendingYouTubeRef.current = { id, position };
+    }
+  }
+
+  const canInitializeYouTube = Boolean(currentUser) && !isAuthChecking;
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    if (!window.YT) {
+    if (!canInitializeYouTube) return;
+    if (!window.YT && !document.getElementById("brnsic-youtube-api")) {
       const tag = document.createElement("script");
+      tag.id = "brnsic-youtube-api";
       tag.src = "https://www.youtube.com/iframe_api";
       tag.onerror = () => {
         // Suppress unhandled network error if offline on initial page load
@@ -4556,16 +4583,12 @@ export default function BrnsicMusicPage() {
     const initPlayer = () => {
       if (window.YT && window.YT.Player && !ytPlayerRef.current) {
         const targetNode = document.getElementById("master-yt-player");
-        if (!targetNode) {
-          setTimeout(initPlayer, 100);
-          return;
-        }
+        if (!targetNode) return;
 
         const initialVid =
-          currentTrackRef.current?.youtubeId ||
-          currentTrack.youtubeId ||
           getVerifiedVideoId(currentTrack.title, currentTrack.artist) ||
-          pendingVideoIdRef.current ||
+          currentTrackRef.current?.youtubeId ||
+          pendingYouTubeRef.current?.id ||
           "";
 
         ytPlayerRef.current = new window.YT.Player("master-yt-player", {
@@ -4573,8 +4596,7 @@ export default function BrnsicMusicPage() {
           videoId: initialVid,
           playerVars: {
             autoplay: 0, // Starts PAUSED! No sudden blast of sound!
-            controls: 0,
-            disablekb: 1,
+            controls: 1,
             fs: 0,
             modestbranding: 1,
             rel: 0,
@@ -4587,87 +4609,44 @@ export default function BrnsicMusicPage() {
           },
           events: {
             onReady: (event: any) => {
+              youtubeReadyRef.current = true;
+              const pending = pendingYouTubeRef.current;
+              const iframe = event.target.getIframe?.();
+              if (iframe) iframe.title = "Pemutar YouTube";
+              if (!pending || playbackModeRef.current !== "youtube" || isUserExplicitlyPausedRef.current) return;
               try {
-                event.target.unMute();
-                event.target.setVolume(Math.max(80, volume * 100));
-                if (pendingVideoIdRef.current) {
-                  activeVideoIdRef.current = pendingVideoIdRef.current;
-                  event.target.loadVideoById({
-                    videoId: pendingVideoIdRef.current,
-                    startSeconds: 0,
-                    suggestedQuality: "small"
-                  });
-                  event.target.setPlaybackQuality?.("small");
-                  event.target.playVideo();
-                  pendingVideoIdRef.current = null;
-                } else if (initialVid && !activeVideoIdRef.current) {
-                  activeVideoIdRef.current = initialVid;
-                }
-              } catch (e) {}
+                loadYouTubeSource(event.target, pending.id, pending.position);
+              } catch {
+                reportPlaybackFailure("Pemutar YouTube tidak dapat memuat lagu ini.");
+              }
+            },
+            onAutoplayBlocked: () => {
+              if (playbackModeRef.current !== "youtube" || isPlayingRef.current) return;
+              reportPlaybackFailure("Ketuk tombol putar di pemutar YouTube.", false);
+              setIsMobilePlayerOpen(false);
+              setIsZoomed(false);
+              document.getElementById("brnsic-youtube-fallback")?.scrollIntoView({ block: "nearest" });
             },
             onError: (event: any) => {
               if (playbackModeRef.current !== "youtube" || isUserExplicitlyPausedRef.current) return;
               clearYouTubeBuffer();
-              setIsLoadingSong(false);
               console.warn("YouTube player event error:", event.data);
               // CRITICAL: NEVER automatically advance on initial page load before user has pressed play!
               if (!hasUserStartedPlaybackRef.current) {
                 return;
               }
 
-              // Guard against rapid skipping loop on network or embed failures
-              consecutiveErrorsRef.current += 1;
-              if (consecutiveErrorsRef.current >= 3) {
-                console.warn("[BrnsicGuard] Stopped auto-skipping: 3 consecutive playback errors.");
-                setIsPlaying(false);
-                isPlayingRef.current = false;
-                showToast("Tidak dapat memutar lagu saat ini. Coba pilih lagu lain.");
-                return;
-              }
-
-              // Attempt to recover using candidates array or fresh lookup
               if (availableCandidatesRef.current.length > candidateIndexRef.current + 1) {
                 candidateIndexRef.current += 1;
                 const nextVid = availableCandidatesRef.current[candidateIndexRef.current];
                 if (nextVid && ytPlayerRef.current?.loadVideoById) {
                   lastTrackChangeTimeRef.current = Date.now();
-                  ytPlayerRef.current.loadVideoById({ videoId: nextVid, startSeconds: 0 });
-                  ytPlayerRef.current.playVideo();
+                  waitForYouTubeStart();
+                  loadYouTubeSource(ytPlayerRef.current, nextVid, 0);
                   return;
                 }
               }
-
-              const recoveringSong = currentTrackRef.current?.title;
-              fetch(
-                `/api/youtube?artist=${encodeURIComponent(currentTrackRef.current?.artist || "")}&title=${encodeURIComponent(
-                  recoveringSong || ""
-                )}&q=${encodeURIComponent(`${currentTrackRef.current?.artist || ""} ${recoveringSong || ""}`)}&duration=${currentTrackRef.current?.duration || 210}`
-              )
-                .then((r) => r.json())
-                .then((d) => {
-                  if (d.candidates && Array.isArray(d.candidates) && d.candidates.length > 0) {
-                    availableCandidatesRef.current = d.candidates;
-                    candidateIndexRef.current = 0;
-                  }
-                  if (d.videoId && d.videoId !== currentTrackRef.current?.youtubeId && ytPlayerRef.current) {
-                    lastTrackChangeTimeRef.current = Date.now();
-                    ytPlayerRef.current.loadVideoById({ videoId: d.videoId, startSeconds: 0 });
-                    ytPlayerRef.current.playVideo();
-                    return;
-                  }
-                  setTimeout(() => {
-                    if (currentTrackRef.current?.title === recoveringSong) {
-                      handleTrackEnded("player-error-fallback");
-                    }
-                  }, 2500);
-                })
-                .catch(() => {
-                  setTimeout(() => {
-                    if (currentTrackRef.current?.title === recoveringSong) {
-                      handleTrackEnded("player-error-catch");
-                    }
-                  }, 2500);
-                });
+              reportPlaybackFailure("Lagu ini tidak bisa diputar di Brnsic. Coba buka di YouTube.");
             },
             onStateChange: (event: any) => {
               if (playbackModeRef.current !== "youtube") {
@@ -4675,18 +4654,21 @@ export default function BrnsicMusicPage() {
                 return;
               }
               if (event.data === 3) {
+                if (!isUserExplicitlyPausedRef.current) setIsLoadingSong(true);
                 waitForYouTubeBuffer(event.target);
                 return;
               }
               clearYouTubeBuffer();
-              if (event.data === 1 || event.data === 2 || event.data === 0) {
-                setIsLoadingSong(false);
-              }
               if (event.data === 1) {
+                const videoId = event.target.getVideoData?.()?.video_id;
+                if (videoId && activeVideoIdRef.current && videoId !== activeVideoIdRef.current) return;
                 if (isUserExplicitlyPausedRef.current) {
                   event.target.pauseVideo?.();
                   return;
                 }
+                clearYouTubeStartTimer();
+                isUserExplicitlyPausedRef.current = false;
+                setIsLoadingSong(false);
                 // Playing: Audio has successfully started
                 setIsPlaying(true);
                 isPlayingRef.current = true;
@@ -4768,6 +4750,8 @@ export default function BrnsicMusicPage() {
                 }
                 stopBackgroundKeepalive();
               } else if (event.data === 0) {
+                clearYouTubeStartTimer();
+                setIsLoadingSong(false);
                 // Ended naturally by YouTube engine
                 if (
                   hasUserStartedPlaybackRef.current &&
@@ -4790,9 +4774,16 @@ export default function BrnsicMusicPage() {
 
     return () => {
       clearYouTubeBuffer();
+      clearYouTubeStartTimer();
+      if (window.onYouTubeIframeAPIReady === initPlayer) {
+        window.onYouTubeIframeAPIReady = () => {};
+      }
+      ytPlayerRef.current?.destroy?.();
+      ytPlayerRef.current = null;
+      youtubeReadyRef.current = false;
       if (scrollTimeoutRef.current) clearTimeout(scrollTimeoutRef.current);
     };
-  }, []);
+  }, [canInitializeYouTube]);
 
   function syncPackagedClock(seconds: number) {
     const playback = packagedPlaybackRef.current;
@@ -4845,7 +4836,7 @@ export default function BrnsicMusicPage() {
     const playback = { ...plan, hls, index: 0, resumePosition: position };
     packagedPlaybackRef.current = playback;
     activeVideoIdRef.current = null;
-    pendingVideoIdRef.current = null;
+    pendingYouTubeRef.current = null;
     pendingFadeInRef.current = false;
     isUnlockingAudioRef.current = false;
     hasSessionPlaybackStartedRef.current = true;
@@ -4865,10 +4856,7 @@ export default function BrnsicMusicPage() {
     configurePackagedAudioSession();
     audio.play().catch((error) => {
       if (packagedPlaybackRef.current !== playback || error.name === "AbortError" || audio.error) return;
-      setIsLoadingSong(false);
-      setIsPlaying(false);
-      isPlayingRef.current = false;
-      showToast("Ketuk Putar untuk melanjutkan audio.");
+      reportPlaybackFailure("Ketuk Putar untuk melanjutkan audio.");
     });
   }
 
@@ -4947,9 +4935,26 @@ export default function BrnsicMusicPage() {
           waitForBuffer();
           return;
         }
-        if (!retryCurrentStream()) pauseAfterBuffering();
-      }, 15000);
+        const id = activeVideoIdRef.current;
+        if (!packagedPlaybackRef.current && id && !isPlayingRef.current) {
+          fallbackToYouTube(id, currentTimeRef.current);
+        } else if (!retryCurrentStream()) {
+          if (!packagedPlaybackRef.current && id) fallbackToYouTube(id, currentTimeRef.current);
+          else pauseAfterBuffering();
+        }
+      }, isPlayingRef.current ? 15000 : 7000);
     }
+
+    const updateAudioClock = () => {
+      if (isSilencePulse() || playbackModeRef.current !== "audio" || audioEl.seeking ||
+          !hasSessionPlaybackStartedRef.current || audioEl.readyState < HTMLMediaElement.HAVE_METADATA) return;
+      if (packagedPlaybackRef.current) {
+        syncPackagedClock(audioEl.currentTime);
+      } else if (Number.isFinite(audioEl.currentTime)) {
+        currentTimeRef.current = audioEl.currentTime;
+        if (!document.hidden) playbackClock.set(audioEl.currentTime);
+      }
+    };
 
     const onPlay = () => {
       if (isSilencePulse() || playbackModeRef.current !== "audio") return;
@@ -4964,6 +4969,8 @@ export default function BrnsicMusicPage() {
       isUserExplicitlyPausedRef.current = false;
       setIsPlaying(true);
       isPlayingRef.current = true;
+      updateAudioClock();
+      startBackgroundKeepalive();
       hasTriggeredEndRef.current = false;
       consecutiveErrorsRef.current = 0;
       if (typeof window !== "undefined" && "mediaSession" in navigator) {
@@ -5040,36 +5047,19 @@ export default function BrnsicMusicPage() {
         }
         return;
       }
-      const reqId = playRequestIdRef.current;
-      if (fallbackTriggeredReqIdRef.current === reqId) return;
-      fallbackTriggeredReqIdRef.current = reqId;
       const vid = activeVideoIdRef.current;
-      if (vid && ytPlayerRef.current && typeof ytPlayerRef.current.loadVideoById === "function") {
-        // Single guarded fallback to YouTube Iframe if direct audio stream fails
-        playbackModeRef.current = "youtube";
-        try {
-          ytPlayerRef.current.loadVideoById({
-            videoId: vid,
-            startSeconds: Math.floor(audioEl.currentTime || (reconnectingRequest === reqId ? reconnectPosition : currentTimeRef.current)),
-            suggestedQuality: "small"
-          });
-          ytPlayerRef.current.unMute();
-          if (!isIOSClient()) {
-            ytPlayerRef.current.setVolume(Math.max(10, Math.round(volumeRef.current * 100)));
-          }
-          ytPlayerRef.current.playVideo();
-        } catch (e) {
-          setIsLoadingSong(false);
-        }
-      } else {
-        setIsLoadingSong(false);
-      }
+      if (vid) fallbackToYouTube(vid, audioEl.currentTime || currentTimeRef.current ||
+        (reconnectingRequest === playRequestIdRef.current ? reconnectPosition : 0));
+      else reportPlaybackFailure("Audio tidak tersedia untuk lagu ini.");
     };
 
     const onStalled = () => {
       if (audioEl.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) waitForBuffer();
     };
     audioEl.addEventListener("playing", onPlay);
+    audioEl.addEventListener("timeupdate", updateAudioClock);
+    audioEl.addEventListener("seeked", updateAudioClock);
+    audioEl.addEventListener("loadstart", waitForBuffer);
     audioEl.addEventListener("waiting", waitForBuffer);
     audioEl.addEventListener("stalled", onStalled);
     audioEl.addEventListener("emptied", clearBufferTimer);
@@ -5080,6 +5070,9 @@ export default function BrnsicMusicPage() {
     return () => {
       clearBufferTimer();
       audioEl.removeEventListener("playing", onPlay);
+      audioEl.removeEventListener("timeupdate", updateAudioClock);
+      audioEl.removeEventListener("seeked", updateAudioClock);
+      audioEl.removeEventListener("loadstart", waitForBuffer);
       audioEl.removeEventListener("waiting", waitForBuffer);
       audioEl.removeEventListener("stalled", onStalled);
       audioEl.removeEventListener("emptied", clearBufferTimer);
@@ -5091,11 +5084,11 @@ export default function BrnsicMusicPage() {
 
   useEffect(() => {
     const isDesktop = typeof window !== "undefined" && window.innerWidth >= 1024;
-    const pollInterval = (isMobilePlayerOpen || isZoomed || mobileTab === "lyrics") ? 350 : isDesktop ? 750 : 1000;
+    const pollInterval = (isMobilePlayerOpen || isZoomed || mobileTab === "lyrics" || isDesktop) ? 200 : 750;
 
     const timer = setInterval(() => {
       const track = currentTrackRef.current;
-      if (!track) return;
+      if (!track || !hasSessionPlaybackStartedRef.current) return;
       if (playbackModeRef.current === "audio" && nativeAudioRef.current) {
         const audioEl = nativeAudioRef.current;
         if (packagedPlaybackRef.current) {
@@ -5104,7 +5097,8 @@ export default function BrnsicMusicPage() {
           }
           return;
         }
-        if (!audioEl.paused || audioEl.readyState >= 2) {
+        if ((isPlayingRef.current || audioEl.readyState >= HTMLMediaElement.HAVE_METADATA) &&
+            !audioEl.seeking && !audioEl.src.includes("/audio/silence.wav")) {
           const exactSeconds = audioEl.currentTime;
           if (typeof exactSeconds === "number" && !isNaN(exactSeconds)) {
             currentTimeRef.current = exactSeconds;
@@ -5121,7 +5115,8 @@ export default function BrnsicMusicPage() {
             Math.abs(liveDur - (track.duration || 0)) > 1
           ) {
             const roundedDur = Math.round(liveDur);
-            setCurrentTrack((prev) => ({ ...prev, duration: roundedDur }));
+            setCurrentTrack((prev) => ({ ...prev, duration: roundedDur,
+              lyricsSynced: prev.lyricsSynced && Math.abs(roundedDur - prev.duration) <= 2 }));
             if (typeof window !== "undefined" && (window as any).BrnsicNative?.updateNativePlaybackState) {
               try {
                 (window as any).BrnsicNative.updateNativePlaybackState(
@@ -5156,7 +5151,8 @@ export default function BrnsicMusicPage() {
       if (ytPlayerRef.current && typeof ytPlayerRef.current.getCurrentTime === "function") {
         try {
           const state = ytPlayerRef.current.getPlayerState ? ytPlayerRef.current.getPlayerState() : -1;
-          if (state === 1 || state === 3) {
+          const videoId = ytPlayerRef.current.getVideoData?.()?.video_id;
+          if (state === 1 && (!videoId || videoId === activeVideoIdRef.current)) {
             const exactSeconds = ytPlayerRef.current.getCurrentTime();
             if (typeof exactSeconds === "number" && !isNaN(exactSeconds)) {
               currentTimeRef.current = exactSeconds;
@@ -5176,7 +5172,8 @@ export default function BrnsicMusicPage() {
                 const roundedDur = Math.round(liveDur);
                 setCurrentTrack((prev) => ({
                   ...prev,
-                  duration: roundedDur
+                  duration: roundedDur,
+                  lyricsSynced: prev.lyricsSynced && Math.abs(roundedDur - prev.duration) <= 2
                 }));
                 if (typeof window !== "undefined" && (window as any).BrnsicNative?.updateNativePlaybackState) {
                   try {
@@ -5271,58 +5268,8 @@ export default function BrnsicMusicPage() {
         ]
       });
 
-      navigator.mediaSession.setActionHandler("play", () => {
-        isUserExplicitlyPausedRef.current = false;
-        isPlayingRef.current = true;
-        setIsPlaying(true);
-        startBackgroundKeepalive();
-        const currentTarget = currentTrackRef.current || currentTrack;
-        const expectedVid = currentTarget?.youtubeId || (currentTarget ? getVerifiedVideoId(currentTarget.title, currentTarget.artist) : null);
-        if (
-          !hasSessionPlaybackStartedRef.current ||
-          (!packagedPlaybackRef.current && (!activeVideoIdRef.current ||
-          (expectedVid && activeVideoIdRef.current !== expectedVid)))
-        ) {
-          hasSessionPlaybackStartedRef.current = true;
-          if (currentTarget) {
-            playAnySong(currentTarget, true);
-            return;
-          }
-        }
-        if (playbackModeRef.current === "audio" && nativeAudioRef.current) {
-          if (packagedPlaybackRef.current && nativeAudioRef.current.ended) {
-            playAnySong(currentTarget, true);
-            return;
-          }
-          if (!isIOSClient()) {
-            nativeAudioRef.current.volume = isMutedRef.current ? 0 : Math.max(0.1, volumeRef.current);
-          }
-          configurePackagedAudioSession();
-          nativeAudioRef.current.play().catch(() => {});
-          return;
-        }
-        if (ytPlayerRef.current && typeof ytPlayerRef.current.playVideo === "function") {
-          try {
-            ytPlayerRef.current.unMute?.();
-            if (!isIOSClient()) ytPlayerRef.current.setVolume?.(volumeRef.current * 100);
-            ytPlayerRef.current.playVideo();
-          } catch (e) {}
-        }
-      });
-      navigator.mediaSession.setActionHandler("pause", () => {
-        isUserExplicitlyPausedRef.current = true;
-        isPlayingRef.current = false;
-        setIsPlaying(false);
-        stopBackgroundKeepalive();
-        if (playbackModeRef.current === "audio" && nativeAudioRef.current) {
-          nativeAudioRef.current.pause();
-        }
-        if (ytPlayerRef.current && typeof ytPlayerRef.current.pauseVideo === "function") {
-          try {
-            ytPlayerRef.current.pauseVideo();
-          } catch (e) {}
-        }
-      });
+      navigator.mediaSession.setActionHandler("play", resumeCurrentPlayback);
+      navigator.mediaSession.setActionHandler("pause", () => pauseCurrentPlayback());
       navigator.mediaSession.setActionHandler("previoustrack", () => playPrevSong());
       navigator.mediaSession.setActionHandler("nexttrack", () => playNextSongRef.current(true));
       navigator.mediaSession.setActionHandler("seekto", (details) => {
@@ -5389,6 +5336,17 @@ export default function BrnsicMusicPage() {
     const song = normalizeSong(rawSong);
     const packaged = getPackagedAudio(song.id);
     packagedPlaybackRef.current = null;
+    pendingYouTubeRef.current = null;
+    activeVideoIdRef.current = null;
+    clearYouTubeStartTimer();
+    if (volumeFadeIntervalRef.current) clearInterval(volumeFadeIntervalRef.current);
+    volumeFadeIntervalRef.current = null;
+    playbackModeRef.current = "audio";
+    isUserExplicitlyPausedRef.current = false;
+    isPlayingRef.current = false;
+    hasSessionPlaybackStartedRef.current = false;
+    setIsPlaying(false);
+    setShowYouTubeFallback(false);
     if (nativeAudioRef.current) nativeAudioRef.current.loop = false;
 
     if (userInitiated) {
@@ -5408,37 +5366,11 @@ export default function BrnsicMusicPage() {
       ) {
         nativeAudioRef.current.pause();
       }
-      if (ytPlayerRef.current && typeof ytPlayerRef.current.getPlayerState === "function") {
-        const prevState = ytPlayerRef.current.getPlayerState();
-        if (prevState === 1) {
-          if (packaged || isIOSClient()) {
-            ytPlayerRef.current.pauseVideo?.();
-          } else {
-            fadePlayerVolume(0, 140, () => {
-              if (currentRequestId === playRequestIdRef.current && activeVideoIdRef.current !== song.youtubeId) {
-                try {
-                  ytPlayerRef.current?.pauseVideo?.();
-                } catch (e) {}
-              }
-            });
-          }
-        }
-      }
+      if (youtubeReadyRef.current) ytPlayerRef.current?.pauseVideo?.();
     } catch (e) {}
 
     // Dynamic Learning: Record play in user's on-device taste profile
     recordTasteInteraction(song, "play");
-
-    // 1. Direct user interaction: immediately un-mute
-    if (userInitiated && ytPlayerRef.current) {
-      try {
-        ytPlayerRef.current.unMute();
-        if (isMuted) {
-          setIsMuted(false);
-          isMutedRef.current = false;
-        }
-      } catch (e) {}
-    }
 
     setIsLoadingSong(true);
     playbackClock.set(0);
@@ -5508,23 +5440,19 @@ export default function BrnsicMusicPage() {
       song.youtubeId ||
       prefetchedVideoIdsRef.current.get(prefetchKey);
     const startAudio = (vid: string) => {
-      if (currentRequestId !== playRequestIdRef.current) return;
+      if (currentRequestId !== playRequestIdRef.current || isUserExplicitlyPausedRef.current) return;
       prefetchedVideoIdsRef.current.set(prefetchKey, vid);
       lastTrackChangeTimeRef.current = Date.now();
       hasTriggeredEndRef.current = true; // Kept locked until player fires PLAYING (1) event
       hasSessionPlaybackStartedRef.current = true;
       isUserExplicitlyPausedRef.current = false;
-      const updatedTrack: Track = { ...optimisticTrack, ...song, youtubeId: vid };
-      setCurrentTrack(updatedTrack);
+      const updatedTrack: Track = { ...currentTrackRef.current, youtubeId: vid };
+      setCurrentTrack((prev) => prev.id === song.id ? { ...prev, youtubeId: vid } : prev);
       currentTrackRef.current = updatedTrack;
       try {
         localStorage.setItem("brnsic_cached_track", JSON.stringify(updatedTrack));
         localStorage.setItem("brnsic_has_user_played", "true");
       } catch (e) {}
-      setIsPlaying(true);
-      isPlayingRef.current = true;
-      startWebAudioKeepalive();
-
       const isNative = typeof window !== "undefined" && Boolean((window as any).BrnsicNative?.playAudio);
 
       // 1. Android Native Service MediaSession + Dynamic Island Sync
@@ -5548,73 +5476,10 @@ export default function BrnsicMusicPage() {
               }
             } catch (e) {}
           }
-          const durMs = Math.round((song.duration || optimisticTrack.duration || 210) * 1000);
-          if ((window as any).BrnsicNative?.playAudioWithDuration) {
-            (window as any).BrnsicNative.playAudioWithDuration(
-              "",
-              song.title || "Brnsic Music",
-              song.artist || "Memutar di latar belakang",
-              0,
-              song.cover || optimisticTrack.cover || "",
-              durMs
-            );
-          } else {
-            (window as any).BrnsicNative.playAudio(
-              "",
-              song.title || "Brnsic Music",
-              song.artist || "Memutar di latar belakang",
-              0,
-              song.cover || optimisticTrack.cover || ""
-            );
-          }
         } catch (e) {}
       }
 
-      // 2. Primary Native <audio> 206 Byte-Range Proxy (Works in iOS Safari PWA, Android Chrome PWA, Background & Lock Screen!)
-      //    with Single Guarded YouTube Iframe Fallback (ZERO double-load!)
       activeVideoIdRef.current = vid;
-      const fallbackToYouTubeOnce = () => {
-        if (currentRequestId !== playRequestIdRef.current) return;
-        if (fallbackTriggeredReqIdRef.current === currentRequestId) return;
-        fallbackTriggeredReqIdRef.current = currentRequestId;
-        playbackModeRef.current = "youtube";
-        if (ytPlayerRef.current && typeof ytPlayerRef.current.loadVideoById === "function") {
-          try {
-            pendingFadeInRef.current = !isMutedRef.current && !isIOSClient();
-            ytPlayerRef.current.unMute();
-            if (isMuted) {
-              setIsMuted(false);
-              isMutedRef.current = false;
-            }
-            if (!isIOSClient()) {
-              ytPlayerRef.current.setVolume(0);
-            }
-            ytPlayerRef.current.loadVideoById({
-              videoId: vid,
-              startSeconds: 0,
-              suggestedQuality: "small"
-            });
-            ytPlayerRef.current.setPlaybackQuality?.("small");
-            ytPlayerRef.current.playVideo();
-            setTimeout(() => {
-              if (currentRequestId !== playRequestIdRef.current) return;
-              setIsLoadingSong(false);
-              if (pendingFadeInRef.current && !isMutedRef.current && !isIOSClient()) {
-                pendingFadeInRef.current = false;
-                const targetVol = Math.max(10, Math.round(volumeRef.current * 100));
-                fadePlayerVolume(targetVol, 220);
-              }
-            }, 1400);
-          } catch (e) {
-            console.error("Audio fallback error", e);
-            setIsLoadingSong(false);
-          }
-        } else {
-          pendingVideoIdRef.current = vid;
-          setTimeout(() => setIsLoadingSong(false), 1500);
-        }
-      };
-
       if (nativeAudioRef.current) {
         playbackModeRef.current = "audio";
         isUnlockingAudioRef.current = false;
@@ -5634,18 +5499,12 @@ export default function BrnsicMusicPage() {
         audioEl.load();
         audioEl
           .play()
-          .then(() => {
-            if (currentRequestId !== playRequestIdRef.current) return;
-            isAudioUnlockedRef.current = true;
-            setIsLoadingSong(false);
-          })
           .catch((error) => {
-            if (error.name !== "AbortError" && !audioEl.error && !isUserExplicitlyPausedRef.current) {
-              fallbackToYouTubeOnce();
-            }
+            if (currentRequestId !== playRequestIdRef.current || error.name === "AbortError" || audioEl.error) return;
+            fallbackToYouTube(vid);
           });
       } else {
-        fallbackToYouTubeOnce();
+        fallbackToYouTube(vid);
       }
     };
 
@@ -5653,112 +5512,56 @@ export default function BrnsicMusicPage() {
       availableCandidatesRef.current = [directVid];
       candidateIndexRef.current = 0;
       startAudio(directVid);
-    } else {
-      fetch(
-        `/api/youtube?artist=${encodeURIComponent(song.artist)}&title=${encodeURIComponent(
-          song.title
-        )}&q=${encodeURIComponent(`${song.artist} ${song.title}`)}&duration=${song.duration || 210}`
-      )
-        .then((r) => r.json())
-        .then(async (d) => {
-          if (currentRequestId !== playRequestIdRef.current) return;
-          if (d.candidates && Array.isArray(d.candidates) && d.candidates.length > 0) {
-            availableCandidatesRef.current = d.candidates;
-            candidateIndexRef.current = 0;
-          }
-          if (d.videoId) {
-            startAudio(d.videoId);
-          } else {
-            // Direct client-side device lookup fallback (handles any edge server issues)
-            try {
-              const clientRes = await fetch("https://www.youtube.com/youtubei/v1/search", {
-                method: "POST",
-                headers: {
-                  "Content-Type": "application/json",
-                  "X-YouTube-Client-Name": "1",
-                  "X-YouTube-Client-Version": "2.20240401.00.00"
-                },
-                body: JSON.stringify({
-                  context: { client: { clientName: "WEB", clientVersion: "2.20240401.00.00", hl: "id", gl: "ID" } },
-                  query: `${song.artist} ${song.title} audio`
-                })
-              });
-              if (clientRes.ok) {
-                const clientData = await clientRes.json();
-                const str = JSON.stringify(clientData);
-                const match = /"videoId":"([a-zA-Z0-9_-]{11})"/.exec(str);
-                if (match && match[1]) {
-                  startAudio(match[1]);
-                  return;
-                }
-              }
-            } catch (ce) {}
-
-            consecutiveErrorsRef.current += 1;
-            setIsLoadingSong(false);
-            if (consecutiveErrorsRef.current >= 3) {
-              setIsPlaying(false);
-              showToast("Koneksi bermasalah atau audio tidak tersedia");
-              return;
-            }
-            showToast(`Audio resmi "${song.title}" sedang disiapkan`);
-          }
-        })
-        .catch(async () => {
-          // Direct client-side device lookup fallback
-          try {
-            const clientRes = await fetch("https://www.youtube.com/youtubei/v1/search", {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                "X-YouTube-Client-Name": "1",
-                "X-YouTube-Client-Version": "2.20240401.00.00"
-              },
-              body: JSON.stringify({
-                context: { client: { clientName: "WEB", clientVersion: "2.20240401.00.00", hl: "id", gl: "ID" } },
-                query: `${song.artist} ${song.title} audio`
-              })
-            });
-            if (clientRes.ok) {
-              const clientData = await clientRes.json();
-              const str = JSON.stringify(clientData);
-              const match = /"videoId":"([a-zA-Z0-9_-]{11})"/.exec(str);
-              if (match && match[1]) {
-                startAudio(match[1]);
-                return;
-              }
-            }
-          } catch (ce) {}
-
-          consecutiveErrorsRef.current += 1;
-          setIsLoadingSong(false);
-          if (consecutiveErrorsRef.current >= 3) {
-            setIsPlaying(false);
-            showToast("Koneksi bermasalah atau audio tidak tersedia");
-            return;
-          }
-          showToast(`Gagal memuat audio "${song.title}"`);
-        });
+      return;
     }
 
-    // Instant optimistic lyrics, followed by verified studio-synced lyrics from API
-    if (song.lyrics && song.lyrics.length > 5) {
-      setCurrentTrack((prev) => ({ ...prev, lyrics: song.lyrics }));
-    }
-    fetch(`/api/lyrics?artist=${encodeURIComponent(song.artist)}&title=${encodeURIComponent(song.title)}&duration=${song.duration || 210}`)
-      .then((r) => r.json())
-      .then((d) => {
-        if (currentRequestId !== playRequestIdRef.current) return;
-        if (d.hasLyrics && Array.isArray(d.lyrics) && d.lyrics.length > 0) {
-          consecutiveNoLyricsSkipsRef.current = 0;
-          setCurrentTrack((prev) => ({ ...prev, lyrics: d.lyrics }));
-        } else {
-          // Keep playing smoothly even if LRCLIB does not have lyrics for this song
-          setCurrentTrack((prev) => ({ ...prev, lyrics: prev.lyrics && prev.lyrics.length > 0 ? prev.lyrics : [] }));
+    const lookup = new AbortController();
+    const timeout = window.setTimeout(() => lookup.abort(), 12000);
+    const failLookup = () => {
+      if (currentRequestId === playRequestIdRef.current && !isUserExplicitlyPausedRef.current) {
+        reportPlaybackFailure(`Audio “${song.title}” belum tersedia. Coba pilih lagu lain.`);
+      }
+    };
+    const query = new URLSearchParams({
+      artist: song.artist,
+      title: song.title,
+      q: `${song.artist} ${song.title}`,
+      duration: String(song.duration)
+    });
+    fetch("/api/youtube?" + query, { signal: lookup.signal })
+      .then((response) => response.ok ? response.json() : null)
+      .then((result) => {
+        if (currentRequestId !== playRequestIdRef.current || isUserExplicitlyPausedRef.current) return;
+        if (!result?.videoId) {
+          failLookup();
+          return;
         }
+        availableCandidatesRef.current = [result.videoId, ...(Array.isArray(result.candidates)
+          ? result.candidates.filter((id: string) => id !== result.videoId)
+          : [])];
+        candidateIndexRef.current = 0;
+        startAudio(result.videoId);
+      })
+      .catch(failLookup)
+      .finally(() => window.clearTimeout(timeout));
+  };
+
+  useEffect(() => {
+    const { id, artist, title, duration } = currentTrack;
+    if (!hasUserStartedPlaybackRef.current || getPackagedAudio(id)) return;
+    const controller = new AbortController();
+    const query = new URLSearchParams({ artist, title, duration: String(duration) });
+    fetch("/api/lyrics?" + query, { signal: controller.signal })
+      .then((response) => response.ok ? response.json() : null)
+      .then((data) => {
+        if (controller.signal.aborted || !Array.isArray(data?.lyrics) || data.lyrics.length === 0) return;
+        setCurrentTrack((track) => track.id === id && track.duration === duration
+          ? { ...track, lyrics: data.lyrics, lyricsSynced: data.synced === true }
+          : track);
       })
       .catch(() => {});
-  };
+    return () => controller.abort();
+  }, [currentTrack.id, currentTrack.artist, currentTrack.title, currentTrack.duration, hasUserStartedPlayback]);
 
   // Play a song from a specific list (Album, Playlist, Chart) setting activeQueue context
   const handlePlayFromList = (song: any, list: any[], index: number, isAlbum = false) => {
@@ -6647,124 +6450,68 @@ export default function BrnsicMusicPage() {
     }
   };
 
-  const togglePlay = () => {
-    hasUserStartedPlaybackRef.current = true;
-    setHasUserStartedPlayback(true);
+  function pauseCurrentPlayback(fromNative = false) {
+    isUserExplicitlyPausedRef.current = true;
+    isPlayingRef.current = false;
+    pendingYouTubeRef.current = null;
+    clearYouTubeStartTimer();
+    setIsPlaying(false);
+    setIsLoadingSong(false);
+    nativeAudioRef.current?.pause();
+    if (youtubeReadyRef.current) ytPlayerRef.current?.pauseVideo?.();
+    if (fromNative) stopWebAudioKeepalive();
+    else stopBackgroundKeepalive();
+    if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused";
+  }
 
-    // Cold-Start & Video Desync Guard:
-    // If opening the app fresh or player does not have the video for currentTrack loaded,
-    // trigger playAnySong so background audio service, Dynamic Island, and stream start for this exact song!
-    const currentTarget = currentTrackRef.current || currentTrack;
-    const expectedVid = currentTarget?.youtubeId || (currentTarget ? getVerifiedVideoId(currentTarget.title, currentTarget.artist) : null);
-    if (
-      !hasSessionPlaybackStartedRef.current ||
-      (!packagedPlaybackRef.current && (!activeVideoIdRef.current ||
-      (expectedVid && activeVideoIdRef.current !== expectedVid)))
-    ) {
-      hasSessionPlaybackStartedRef.current = true;
-      if (currentTarget) {
-        playAnySong(currentTarget, true);
+  function resumeCurrentPlayback() {
+    if (isPlayingRef.current) return;
+    const track = currentTrackRef.current;
+    const audio = nativeAudioRef.current;
+    const videoId = activeVideoIdRef.current;
+    isUserExplicitlyPausedRef.current = false;
+    if (!hasSessionPlaybackStartedRef.current || (!videoId && !packagedPlaybackRef.current) ||
+        (playbackModeRef.current === "audio" && (!audio || audio.error || audio.ended))) {
+      playAnySong(track, true);
+      return;
+    }
+
+    setIsLoadingSong(true);
+    if (playbackModeRef.current === "audio" && audio) {
+      audio.muted = isMutedRef.current;
+      if (!isIOSClient()) audio.volume = isMutedRef.current ? 0 : volumeRef.current;
+      configurePackagedAudioSession();
+      const request = playRequestIdRef.current;
+      audio.play().catch((error) => {
+        if (request !== playRequestIdRef.current || error.name === "AbortError") return;
+        if (videoId) fallbackToYouTube(videoId, currentTimeRef.current);
+        else reportPlaybackFailure("Ketuk Putar untuk melanjutkan audio.");
+      });
+    } else if (videoId) {
+      waitForYouTubeStart();
+      if (!youtubeReadyRef.current || !ytPlayerRef.current) {
+        pendingYouTubeRef.current = { id: videoId, position: currentTimeRef.current };
         return;
       }
-    }
-
-    if (playbackModeRef.current === "audio" && nativeAudioRef.current) {
-      const audioEl = nativeAudioRef.current;
       try {
-        if (isPlaying) {
-          isUserExplicitlyPausedRef.current = true;
-          isPlayingRef.current = false;
-          setIsPlaying(false);
-          stopBackgroundKeepalive();
-          if (typeof window !== "undefined" && (window as any).BrnsicNative?.pauseAudio) {
-            try {
-              (window as any).BrnsicNative.pauseAudio();
-            } catch (e) {}
-          }
-          if (isIOSClient()) {
-            audioEl.pause();
-          } else {
-            const restoreVol = Math.max(10, Math.round(volumeRef.current * 100));
-            fadePlayerVolume(0, 160, () => {
-              audioEl.pause();
-              audioEl.volume = Math.max(0.1, restoreVol / 100);
-            });
-          }
+        const player = ytPlayerRef.current;
+        if (player.getVideoData?.()?.video_id !== videoId) {
+          loadYouTubeSource(player, videoId, currentTimeRef.current);
         } else {
-          isUserExplicitlyPausedRef.current = false;
-          isPlayingRef.current = true;
-          setIsPlaying(true);
-          startBackgroundKeepalive();
-          if (typeof window !== "undefined" && (window as any).BrnsicNative?.resumeAudio) {
-            try {
-              (window as any).BrnsicNative.resumeAudio();
-            } catch (e) {}
-          }
-          if (packagedPlaybackRef.current && audioEl.ended) {
-            playAnySong(currentTarget, true);
-            return;
-          }
-          audioEl.muted = isMutedRef.current;
-          if (!isIOSClient()) {
-            audioEl.volume = isMutedRef.current ? 0 : Math.max(0.1, volumeRef.current);
-          }
-          configurePackagedAudioSession();
-          audioEl.play().catch(() => {});
+          if (isMutedRef.current) player.mute?.();
+          else player.unMute?.();
+          if (!isIOSClient()) player.setVolume?.(Math.round(volumeRef.current * 100));
+          player.playVideo();
         }
-      } catch (e) {
-        setIsPlaying(!isPlaying);
-        isPlayingRef.current = !isPlaying;
+      } catch {
+        reportPlaybackFailure("Pemutar YouTube tidak dapat memulai lagu ini.");
       }
-      return;
     }
+  }
 
-    if (!ytPlayerRef.current) {
-      setIsPlaying(!isPlaying);
-      isPlayingRef.current = !isPlaying;
-      return;
-    }
-    try {
-      if (isPlaying) {
-        isUserExplicitlyPausedRef.current = true;
-        isPlayingRef.current = false;
-        setIsPlaying(false);
-        stopBackgroundKeepalive();
-        if (typeof window !== "undefined" && (window as any).BrnsicNative?.pauseAudio) {
-          try {
-            (window as any).BrnsicNative.pauseAudio();
-          } catch (e) {}
-        }
-        const restoreVol = Math.max(10, Math.round(volumeRef.current * 100));
-        fadePlayerVolume(0, 200, () => {
-          if (typeof ytPlayerRef.current?.pauseVideo === "function") {
-            ytPlayerRef.current.pauseVideo();
-          }
-          try {
-            ytPlayerRef.current?.setVolume?.(restoreVol);
-          } catch (e) {}
-        });
-      } else {
-        isUserExplicitlyPausedRef.current = false;
-        isPlayingRef.current = true;
-        setIsPlaying(true);
-        startBackgroundKeepalive();
-        if (typeof window !== "undefined" && (window as any).BrnsicNative?.resumeAudio) {
-          try {
-            (window as any).BrnsicNative.resumeAudio();
-          } catch (e) {}
-        }
-        if (typeof ytPlayerRef.current.playVideo === "function") {
-          const targetVol = Math.max(10, Math.round(volumeRef.current * 100));
-          ytPlayerRef.current.unMute();
-          ytPlayerRef.current.setVolume(0);
-          ytPlayerRef.current.playVideo();
-          fadePlayerVolume(targetVol, 180);
-        }
-      }
-    } catch (e) {
-      setIsPlaying(!isPlaying);
-      isPlayingRef.current = !isPlaying;
-    }
+  const togglePlay = () => {
+    if (isPlayingRef.current || isLoadingSong) pauseCurrentPlayback();
+    else resumeCurrentPlayback();
   };
 
   const getActiveDuration = () => {
@@ -6876,12 +6623,13 @@ export default function BrnsicMusicPage() {
   };
 
   const activeLyricIdx = useSyncExternalStore(playbackClock.subscribe, () => {
-    const time = playbackClock.read() + 0.05;
-    for (let index = currentTrack.lyrics.length - 1; index > 0; index--) {
+    if (!currentTrack.lyricsSynced) return -1;
+    const time = playbackClock.read();
+    for (let index = currentTrack.lyrics.length - 1; index >= 0; index--) {
       if (time >= currentTrack.lyrics[index].time) return index;
     }
-    return 0;
-  }, () => 0);
+    return -1;
+  }, () => -1);
 
   // Smoothly center active lyric line WITHOUT rapid 100ms jitter/glitching
   useEffect(() => {
@@ -6904,7 +6652,7 @@ export default function BrnsicMusicPage() {
     if (isZoomed && zoomedActiveLyricRef.current && zoomedLyricsScrollRef.current) {
       smoothCenter(zoomedLyricsScrollRef.current, zoomedActiveLyricRef.current);
     }
-  }, [activeLyricIdx, isZoomed, isMobilePlayerOpen, mobileTab, userIsScrollingLyrics]);
+  }, [currentTrack.id, currentTrack.lyrics, activeLyricIdx, isZoomed, isMobilePlayerOpen, mobileTab, userIsScrollingLyrics]);
 
   const handleUserScroll = () => {
     setUserIsScrollingLyrics(true);
@@ -7106,28 +6854,6 @@ export default function BrnsicMusicPage() {
         </div>
       ) : (
         <>
-      {/* 
-        MASTER YOUTUBE AUDIO ENGINE & CONTINUOUS BACKGROUND KEEPALIVE ANCHOR:
-        Rendered with opacity: 1 behind the UI (zIndex: -50) so Blink/Chromium never throttles or suspends media decoding.
-        Real audio stream holds OS hardware audio session so music plays uninterrupted in the background when switching apps or locking phone!
-      */}
-      <div
-        className="fixed pointer-events-none"
-        style={{
-          position: "fixed",
-          bottom: 0,
-          right: 0,
-          width: "200px",
-          height: "200px",
-          opacity: 0.01,
-          zIndex: -50,
-          pointerEvents: "none",
-          overflow: "hidden"
-        }}
-      >
-        <div id="master-yt-player" style={{ width: "200px", height: "200px" }}></div>
-      </div>
-
       {/* ====================================================================
           1. TOP HEADER (DESKTOP & IPAD)
           ==================================================================== */}
@@ -7535,6 +7261,31 @@ export default function BrnsicMusicPage() {
               </div>
             )}
           </div>
+
+          <section
+            id="brnsic-youtube-fallback"
+            hidden={!showYouTubeFallback}
+            aria-label="Pemutar YouTube"
+            className="mx-4 mt-4 max-w-md shrink-0 rounded-xl border border-white/15 bg-[#121212] p-3"
+          >
+            <div className="mb-2 flex items-center justify-between gap-2 text-sm">
+              <span className="font-semibold">Pemutar YouTube</span>
+              {activeVideoIdRef.current && (
+                <a
+                  href={`https://www.youtube.com/watch?v=${encodeURIComponent(activeVideoIdRef.current)}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-white/80 underline underline-offset-2"
+                >
+                  Buka di YouTube
+                </a>
+              )}
+            </div>
+            <div className="[&_iframe]:block [&_iframe]:h-[200px] [&_iframe]:w-full">
+              <div id="master-yt-player" />
+            </div>
+          </section>
+
 
           {/* VIEW: DEDICATED ALBUM VIEW (ROUNDED ROWS FIX) */}
           {currentView === "album" && albumData && (
@@ -10395,7 +10146,9 @@ export default function BrnsicMusicPage() {
             className="bg-gradient-to-br from-[#781926] to-[#450c14] rounded-2xl p-4 flex flex-col gap-2.5 cursor-pointer hover:brightness-105 transition mb-4 shadow"
           >
             <div className="flex items-center justify-between mb-1">
-              <span className="text-sm font-bold text-white">Lirik</span>
+              <span className="text-sm font-bold text-white">
+                {currentTrack.lyrics.length && !currentTrack.lyricsSynced ? "Lirik tanpa sinkronisasi" : "Lirik"}
+              </span>
               <span className="text-xs bg-black/40 px-2.5 py-0.5 rounded-full text-white/90 font-bold flex items-center gap-1">
                 <span>Layar Penuh</span>
                 <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
@@ -10406,7 +10159,7 @@ export default function BrnsicMusicPage() {
             </div>
             {(() => {
               const total = currentTrack.lyrics.length;
-              if (total === 0) return null;
+              if (total === 0) return <p className="text-sm text-white/75">Lirik belum tersedia.</p>;
               // Sliding window of 4 lines that dynamically follows the song's playback progress
               const startIdx = Math.max(0, Math.min(total - 4, activeLyricIdx - 1));
               const sliceCount = Math.min(4, total);
@@ -10418,10 +10171,11 @@ export default function BrnsicMusicPage() {
                 return (
                   <div
                     key={`${actualIdx}-${l.time}`}
-                    className={`leading-snug transition-all duration-300 ${
+                    data-active-lyric={isActive ? "true" : undefined}
+                    className={`leading-snug ${
                       isActive
                         ? "text-white font-extrabold text-base scale-[1.02] origin-left"
-                        : "text-white/50 font-medium text-sm"
+                        : currentTrack.lyricsSynced ? "text-white/60 font-medium text-sm" : "text-white/85 font-medium text-sm"
                     }`}
                   >
                     {l.text}
@@ -11544,20 +11298,26 @@ export default function BrnsicMusicPage() {
                   onTouchMove={handleUserScroll}
                   className="flex-1 overflow-y-auto custom-scrollbar flex flex-col gap-6 py-12 px-4 text-center"
                 >
+                  {currentTrack.lyrics.length === 0 ? (
+                    <p className="text-sm text-white/75">Lirik belum tersedia.</p>
+                  ) : !currentTrack.lyricsSynced ? (
+                    <p className="text-sm text-white/75">Lirik tanpa sinkronisasi</p>
+                  ) : null}
                   {currentTrack.lyrics.map((line, idx) => {
                     const isActive = idx === activeLyricIdx;
                     return (
                       <div
                         key={idx}
                         ref={isActive ? mobileActiveLyricRef : null}
-                        onClick={() => {
+                        data-active-lyric={isActive ? "true" : undefined}
+                        onClick={currentTrack.lyricsSynced ? () => {
                           handleSeekSeconds(line.time);
                           setUserIsScrollingLyrics(false);
-                        }}
-                        className={`transition-colors duration-300 cursor-pointer select-none leading-relaxed text-xl sm:text-2xl font-bold ${
+                        } : undefined}
+                        className={`select-none leading-relaxed text-xl sm:text-2xl font-bold ${
                           isActive
                             ? "text-white font-black opacity-100 drop-shadow-[0_0_20px_rgba(255,255,255,0.85)]"
-                            : "text-white/35 opacity-40 hover:opacity-75"
+                            : currentTrack.lyricsSynced ? "cursor-pointer text-white/55 hover:text-white" : "text-white/85"
                         }`}
                       >
                         {line.text}
@@ -11776,20 +11536,26 @@ export default function BrnsicMusicPage() {
                   onTouchMove={handleUserScroll}
                   className="flex-1 overflow-y-auto custom-scrollbar flex flex-col gap-8 px-8 py-16 text-left"
                 >
+                  {currentTrack.lyrics.length === 0 ? (
+                    <p className="text-sm text-white/75">Lirik belum tersedia.</p>
+                  ) : !currentTrack.lyricsSynced ? (
+                    <p className="text-sm text-white/75">Lirik tanpa sinkronisasi</p>
+                  ) : null}
                   {currentTrack.lyrics.map((line, idx) => {
                     const isActive = idx === activeLyricIdx;
                     return (
                       <div
                         key={idx}
                         ref={isActive ? zoomedActiveLyricRef : null}
-                        onClick={() => {
+                        data-active-lyric={isActive ? "true" : undefined}
+                        onClick={currentTrack.lyricsSynced ? () => {
                           handleSeekSeconds(line.time);
                           setUserIsScrollingLyrics(false);
-                        }}
-                        className={`transition-colors duration-300 cursor-pointer select-none leading-relaxed text-2xl sm:text-4xl font-bold ${
+                        } : undefined}
+                        className={`select-none leading-relaxed text-2xl sm:text-4xl font-bold ${
                           isActive
                             ? "text-white font-black opacity-100 drop-shadow-[0_0_30px_rgba(255,255,255,0.9)]"
-                            : "text-white/30 opacity-40 hover:opacity-75"
+                            : currentTrack.lyricsSynced ? "cursor-pointer text-white/55 hover:text-white" : "text-white/85"
                         }`}
                       >
                         {line.text}
