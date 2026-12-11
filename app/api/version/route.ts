@@ -24,6 +24,6 @@ export async function GET() {
     apkUrl: "/Brnsic.apk",
     apkSize,
     forceUpdate: true,
-    buildId: "20261128-v408"
+    buildId: "20261211-audio-stability"
   });
 }
