@@ -6918,10 +6918,8 @@ export default function BrnsicMusicPage() {
     }, 4000);
   };
 
-  const featuredTrack = globalTrending[0] ?? DEFAULT_CATALOG[0];
-
   return (
-    <div className="brnsic-shell w-full max-w-[100vw] text-white flex flex-col p-0 md:p-2 gap-2 overflow-x-hidden overflow-y-hidden font-sans select-none relative">
+    <div className="w-full max-w-[100vw] h-screen bg-black text-white flex flex-col p-0 md:p-2 gap-2 overflow-x-hidden overflow-y-hidden font-sans select-none relative">
       <audio
         ref={nativeAudioRef}
         playsInline
@@ -6949,7 +6947,7 @@ export default function BrnsicMusicPage() {
       {isAuthChecking ? (
         <BrnsicThreeLoader fallbackIconSrc={BRNSIC_APP_ICON_B64} />
       ) : !currentUser ? (
-        <div className="brnsic-welcome fixed inset-0 z-[110] text-white flex flex-col justify-between overflow-y-auto no-scrollbar font-sans select-none animate-fadeIn">
+        <div className="fixed inset-0 z-[110] bg-black text-white flex flex-col justify-between p-6 sm:p-12 overflow-y-auto no-scrollbar font-sans select-none animate-fadeIn">
           {/* Top Brand Bar */}
           <div className="flex items-center w-full max-w-md mx-auto">
             <div className="flex items-center gap-2.5 flex-shrink-0">
@@ -6965,10 +6963,12 @@ export default function BrnsicMusicPage() {
 
           {/* Center Hero Content */}
           <div className="relative flex flex-col items-center text-center max-w-sm w-full mx-auto my-auto py-8">
+            <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-80 h-80 bg-[#1ed760]/10 rounded-full blur-[100px] pointer-events-none" />
+
             <img
               src="/brand-wordmark.png"
               alt="Brnsic"
-              className="w-64 sm:w-72 h-auto max-h-24 object-contain relative z-10 mb-4"
+              className="w-64 sm:w-72 h-auto max-h-24 object-contain relative z-10 drop-shadow-[0_0_38px_rgba(30,215,96,0.45)] mb-4"
             />
 
             <h1 className="text-2xl sm:text-3xl font-black text-white tracking-tight relative z-10">
@@ -7012,7 +7012,7 @@ export default function BrnsicMusicPage() {
               {/* Subtle Divider */}
               <div className="flex items-center gap-3 my-1">
                 <div className="flex-1 h-px bg-white/10" />
-                <span className="text-[10px] font-bold text-[#b7bec3] uppercase tracking-widest">atau email</span>
+                <span className="text-[10px] font-bold text-white/40 uppercase tracking-widest">atau email</span>
                 <div className="flex-1 h-px bg-white/10" />
               </div>
 
@@ -7042,7 +7042,7 @@ export default function BrnsicMusicPage() {
                     placeholder="Nama Lengkap"
                     value={authName}
                     onChange={(e) => setAuthName(e.target.value)}
-                    className="w-full h-11 rounded-xl bg-white/5 border border-white/10 px-4 text-xs text-white placeholder-[#b7bec3] outline-none focus:border-[#1ed760] transition"
+                    className="w-full h-11 rounded-xl bg-white/5 border border-white/10 px-4 text-xs text-white placeholder-white/40 outline-none focus:border-[#1ed760] transition"
                   />
                 )}
                 <input
@@ -7050,7 +7050,7 @@ export default function BrnsicMusicPage() {
                   placeholder="Alamat Email"
                   value={authEmail}
                   onChange={(e) => setAuthEmail(e.target.value)}
-                  className="w-full h-11 rounded-xl bg-white/5 border border-white/10 px-4 text-xs text-white placeholder-[#b7bec3] outline-none focus:border-[#1ed760] transition"
+                  className="w-full h-11 rounded-xl bg-white/5 border border-white/10 px-4 text-xs text-white placeholder-white/40 outline-none focus:border-[#1ed760] transition"
                   required
                 />
                 <input
@@ -7058,7 +7058,7 @@ export default function BrnsicMusicPage() {
                   placeholder="Kata Sandi (min. 6 karakter)"
                   value={authPassword}
                   onChange={(e) => setAuthPassword(e.target.value)}
-                  className="w-full h-11 rounded-xl bg-white/5 border border-white/10 px-4 text-xs text-white placeholder-[#b7bec3] outline-none focus:border-[#1ed760] transition"
+                  className="w-full h-11 rounded-xl bg-white/5 border border-white/10 px-4 text-xs text-white placeholder-white/40 outline-none focus:border-[#1ed760] transition"
                   required
                 />
                 <button
@@ -7078,7 +7078,7 @@ export default function BrnsicMusicPage() {
 
           {/* Bottom Footer Note */}
           <div className="w-full max-w-sm mx-auto text-center">
-            <p className="text-[11px] text-[#b7bec3] leading-relaxed">
+            <p className="text-[11px] text-[#666] leading-relaxed">
               Dengan masuk, preferensi playlist, lagu disukai, dan riwayat akan otomatis tersinkronisasi aman di cloud Brnsic.
             </p>
           </div>
@@ -7129,16 +7129,15 @@ export default function BrnsicMusicPage() {
       {/* ====================================================================
           1. TOP HEADER (DESKTOP & IPAD)
           ==================================================================== */}
-      <header className="hidden md:flex h-14 items-center justify-between px-3 flex-shrink-0 z-40">
+      <header className="hidden md:flex h-14 items-center justify-between px-3 flex-shrink-0 z-40 bg-black">
         <div className="flex items-center gap-3.5 flex-1 max-w-[720px]">
           {/* Brnsic Logo & Wordmark (Image 2 & 3 Clean Fix) */}
-          <button
-            type="button"
+          <div
             onClick={() => {
               setCurrentView("home");
               setSearchQuery("");
             }}
-            className="flex items-center gap-2 cursor-pointer hover:opacity-90 transition flex-shrink-0 min-h-11 pr-1 rounded-lg"
+            className="flex items-center gap-2 cursor-pointer hover:opacity-90 transition flex-shrink-0 pr-1"
             title="Brnsic Home"
           >
             <img
@@ -7150,7 +7149,7 @@ export default function BrnsicMusicPage() {
             <span className="font-black text-xl tracking-tight text-white select-none hidden sm:inline-block">
               Brnsic
             </span>
-          </button>
+          </div>
 
           <button
             onClick={() => {
@@ -7312,7 +7311,7 @@ export default function BrnsicMusicPage() {
       <div className="flex-1 grid grid-cols-1 md:grid-cols-[240px_1fr] lg:grid-cols-[280px_1fr_340px] gap-2 overflow-hidden relative z-10 px-0 md:px-0">
         
         {/* --- LEFT SIDEBAR (IPAD & DESKTOP) --- */}
-        <aside className="brnsic-panel hidden md:flex p-3 flex-col overflow-hidden">
+        <aside className="hidden md:flex bg-black border border-white/10 rounded-lg p-3 flex-col overflow-hidden">
           <div className="flex items-center justify-between mb-3 px-1">
             <span className="text-[#b3b3b3] hover:text-white font-bold text-sm transition flex items-center gap-2.5">
               <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor">
@@ -7436,10 +7435,10 @@ export default function BrnsicMusicPage() {
         </aside>
 
         {/* --- CENTER MAIN CONTENT --- */}
-        <main className="brnsic-content overflow-y-auto custom-scrollbar flex flex-col relative overflow-x-hidden">
+        <main className="bg-black md:bg-black md:rounded-lg overflow-y-auto custom-scrollbar flex flex-col relative pb-40 md:pb-6 overflow-x-hidden">
           
           {/* MOBILE HEADER (BRNSIC MOBILE BRANDING) */}
-          <div className="brnsic-mobile-header md:hidden flex flex-col gap-3 p-4 sticky top-0 z-30">
+          <div className="md:hidden flex flex-col gap-3 p-4 sticky top-0 z-30 bg-black border-0">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5 flex-shrink-0">
                 <img
@@ -8672,36 +8671,7 @@ export default function BrnsicMusicPage() {
 
           {/* VIEW: HOME VIEW */}
           {currentView === "home" && (
-            <div className="p-4 sm:p-6 flex flex-col gap-6 md:gap-8">
-              <section className="brnsic-feature" aria-labelledby="brnsic-discover-title">
-                <div className="brnsic-feature-copy">
-                  <h1 id="brnsic-discover-title">Jelajahi musik</h1>
-                  <button
-                    type="button"
-                    className="brnsic-feature-play"
-                    onClick={() => handlePlaySingleSongWithRadio(featuredTrack)}
-                    aria-label={`Putar ${featuredTrack.title} oleh ${featuredTrack.artist}`}
-                  >
-                    <span className="brnsic-feature-play-icon" aria-hidden="true">
-                      <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" focusable="false">
-                        <path d="M8 5v14l11-7z" />
-                      </svg>
-                    </span>
-                    <span className="min-w-0 text-left">
-                      <span className="line-clamp-2 text-[13px] font-bold">{featuredTrack.title}</span>
-                      <span className="brnsic-feature-artist block truncate text-xs">{featuredTrack.artist}</span>
-                    </span>
-                  </button>
-                </div>
-                <div className="brnsic-feature-art" aria-hidden="true">
-                  <img src={featuredTrack.cover} alt="" onError={handleImgError} />
-                </div>
-                <div className="brnsic-feature-wave" aria-hidden="true">
-                  {[7, 15, 27, 13, 21, 9, 18, 30, 16, 10, 23, 32, 19, 11, 5, 13, 21, 29, 16, 8, 4, 13, 19, 11, 7, 4, 6, 4, 3].map((height, index) => (
-                    <span key={index} style={{ height }} />
-                  ))}
-                </div>
-              </section>
+            <div className="p-4 sm:p-6 flex flex-col gap-8">
               
               {/* DESKTOP FILTER CHIPS: HANYA DI BERANDA */}
               <div
@@ -8869,22 +8839,21 @@ export default function BrnsicMusicPage() {
                     action: () => setCurrentView("viral-indo")
                   }
                 ].map((item, i) => (
-                  <button
+                  <div
                     key={i}
-                    type="button"
                     onClick={item.action}
-                    className="brnsic-shortcut min-h-16 rounded-xl p-2 flex items-center gap-2 sm:gap-3 text-left cursor-pointer transition-colors min-w-0"
+                    className="h-16 liquid-glass-card hover:bg-white/10 rounded-2xl p-2 flex items-center gap-3 cursor-pointer transition group shadow-md min-w-0 border border-white/10 active:scale-[0.99]"
                   >
                     {item.icon}
                     <div className="min-w-0 flex-1 pr-1">
-                      <span className="font-bold text-xs sm:text-sm text-white block leading-snug">
+                      <span className="font-bold text-xs sm:text-sm text-white truncate block leading-snug">
                         {item.title}
                       </span>
                       <span className="text-[10px] sm:text-[11px] text-[#b3b3b3] truncate block mt-0.5 font-medium">
                         {item.subtitle}
                       </span>
                     </div>
-                  </button>
+                  </div>
                 ))}
               </section>
 
@@ -9179,7 +9148,7 @@ export default function BrnsicMusicPage() {
 
           {/* VIEW: SEARCH RESULTS (UNIVERSAL ITUNES + YOUTUBE INDIE RESULTS) */}
           {currentView === "search" && (
-            <div className="brnsic-search p-4 sm:p-6 flex flex-col gap-6">
+            <div className="p-4 sm:p-6 flex flex-col gap-6">
               <div className="md:hidden">
                 <form
                   onSubmit={(e) => {
@@ -9940,7 +9909,7 @@ export default function BrnsicMusicPage() {
                   </div>
 
                   <div>
-                    <h1 className="brnsic-browse-title mb-4">Jelajahi semua genre</h1>
+                    <h1 className="text-xl font-bold text-white mb-4">Jelajahi Semua Genre</h1>
                     <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
                       {GENRES.map((g, idx) => (
                         <div
@@ -10337,7 +10306,7 @@ export default function BrnsicMusicPage() {
 
         {/* --- RIGHT SIDEBAR: DESKTOP ONLY BRNSIC NOW PLAYING PANEL --- */}
         <aside
-          className="brnsic-panel hidden lg:flex p-4 flex-col overflow-y-auto custom-scrollbar"
+          className="hidden lg:flex bg-black border border-white/10 rounded-lg p-4 flex-col overflow-y-auto custom-scrollbar"
           ref={lyricsScrollContainerRef}
         >
           <div className="flex items-center justify-between mb-3 flex-shrink-0">
@@ -10417,10 +10386,10 @@ export default function BrnsicMusicPage() {
             </button>
           </div>
 
-          {/* Lyrics preview */}
+          {/* Burgundy Lyrics Preview Box */}
           <div
             onClick={() => setIsZoomed(true)}
-            className="brnsic-lyrics-preview rounded-2xl p-4 flex flex-col gap-2.5 cursor-pointer hover:brightness-110 transition mb-4"
+            className="bg-gradient-to-br from-[#781926] to-[#450c14] rounded-2xl p-4 flex flex-col gap-2.5 cursor-pointer hover:brightness-105 transition mb-4 shadow"
           >
             <div className="flex items-center justify-between mb-1">
               <span className="text-sm font-bold text-white">Lirik</span>
@@ -10489,7 +10458,7 @@ export default function BrnsicMusicPage() {
       {/* ====================================================================
           3. MASTER BOTTOM DOCK (BRNSIC STANDARD WEB LAYOUT)
           ==================================================================== */}
-      <footer className="brnsic-panel hidden md:flex h-20 items-center justify-between px-4 z-40 flex-shrink-0">
+      <footer className="hidden md:flex h-20 items-center justify-between px-4 bg-black z-40 flex-shrink-0">
         {/* Left Column: Track Info */}
         <div className="flex items-center gap-3.5 w-[30%] min-w-[180px]">
           {hasUserStartedPlayback ? (
@@ -10794,7 +10763,7 @@ export default function BrnsicMusicPage() {
                 else playPrevSong();
               }
             }}
-            className="brnsic-mini-player pointer-events-auto mx-3 mb-2.5 max-w-lg w-[calc(100%-24px)] self-center rounded-2xl p-2.5 flex items-center justify-between cursor-pointer active:scale-[0.99] transition"
+            className="pointer-events-auto mx-3 mb-2.5 max-w-lg w-[calc(100%-24px)] self-center bg-black/95 rounded-2xl p-2.5 flex items-center justify-between shadow-2xl cursor-pointer active:scale-[0.99] transition border border-white/10"
           >
             <div className="flex items-center gap-3 min-w-0 flex-1">
               <img
@@ -10886,8 +10855,7 @@ export default function BrnsicMusicPage() {
                   e.stopPropagation();
                   togglePlay();
                 }}
-                className="w-11 h-11 rounded-full bg-white hover:bg-neutral-200 text-black flex items-center justify-center active:scale-95 transition"
-                aria-label={isPlaying ? "Jeda" : "Putar"}
+                className="w-9 h-9 rounded-full bg-[#1ed760] hover:bg-[#1fdf64] text-black flex items-center justify-center shadow-md active:scale-95 transition"
               >
                 {isPlaying ? (
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
@@ -10918,16 +10886,19 @@ export default function BrnsicMusicPage() {
         {/* Floating Liquid Glass Tab Bar (Mobile & iPad - Image 1) */}
         {!isMobilePlayerOpen && (
           <div className="flex justify-center px-4 w-full">
-            <nav aria-label="Navigasi utama" className="brnsic-mobile-nav pointer-events-auto rounded-full px-3 py-1.5 flex items-center justify-between gap-4 sm:gap-6 max-w-[280px] sm:max-w-xs w-full">
+            <nav className="pointer-events-auto bg-black/95 rounded-full px-3 py-1.5 flex items-center justify-between gap-4 sm:gap-6 shadow-[0_15px_35px_rgba(0,0,0,0.85)] border border-white/15 max-w-[280px] sm:max-w-xs w-full">
               {/* Tab 1: Home */}
               <button
                 onClick={() => {
                   setMobileNavTab("home");
                   setCurrentView("home");
                 }}
-                className="flex size-11 items-center justify-center rounded-full text-white/65 hover:text-white hover:bg-white/5 transition-colors"
-                aria-current={currentView === "home" ? "page" : undefined}
-                title="Beranda"
+                className={`relative flex items-center justify-center transition-all duration-300 ${
+                  currentView === "home"
+                    ? "w-11 h-11 rounded-full bg-[#1ed760] text-black shadow-[0_0_20px_rgba(30,215,96,0.5)] scale-105 font-black"
+                    : "w-11 h-11 rounded-full text-white/50 hover:text-white hover:bg-white/5"
+                }`}
+                title="Home"
               >
                 <svg width="22" height="22" viewBox="0 0 24 24" fill={currentView === "home" ? "currentColor" : "none"} stroke="currentColor" strokeWidth={currentView === "home" ? "0" : "2"}>
                   <path d="M12.5 3.247a1 1 0 0 0-1 0L4 7.577V20h4.5v-6a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v6H20V7.577l-7.5-4.33z" fill={currentView === "home" ? "currentColor" : "none"} />
@@ -10940,8 +10911,11 @@ export default function BrnsicMusicPage() {
                   setMobileNavTab("liked");
                   setCurrentView("liked");
                 }}
-                className="flex size-11 items-center justify-center rounded-full text-white/65 hover:text-white hover:bg-white/5 transition-colors"
-                aria-current={currentView === "liked" ? "page" : undefined}
+                className={`relative flex items-center justify-center transition-all duration-300 ${
+                  currentView === "liked"
+                    ? "w-11 h-11 rounded-full bg-[#1ed760] text-black shadow-[0_0_20px_rgba(30,215,96,0.5)] scale-105 font-black"
+                    : "w-11 h-11 rounded-full text-white/50 hover:text-white hover:bg-white/5"
+                }`}
                 title="Lagu yang Disukai"
               >
                 <svg width="22" height="22" viewBox="0 0 24 24" fill={currentView === "liked" ? "currentColor" : "none"} stroke="currentColor" strokeWidth="2">
@@ -10955,8 +10929,11 @@ export default function BrnsicMusicPage() {
                   setMobileNavTab("search");
                   setCurrentView("search");
                 }}
-                className="flex size-11 items-center justify-center rounded-full text-white/65 hover:text-white hover:bg-white/5 transition-colors"
-                aria-current={currentView === "search" ? "page" : undefined}
+                className={`relative flex items-center justify-center transition-all duration-300 ${
+                  currentView === "search"
+                    ? "w-11 h-11 rounded-full bg-[#1ed760] text-black shadow-[0_0_20px_rgba(30,215,96,0.5)] scale-105 font-black"
+                    : "w-11 h-11 rounded-full text-white/50 hover:text-white hover:bg-white/5"
+                }`}
                 title="Cari"
               >
                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={currentView === "search" ? "2.8" : "2"}>
@@ -10971,9 +10948,12 @@ export default function BrnsicMusicPage() {
                   setMobileNavTab("library");
                   setCurrentView("playlists");
                 }}
-                className="flex size-11 items-center justify-center rounded-full text-white/65 hover:text-white hover:bg-white/5 transition-colors"
-                aria-current={currentView === "playlists" || currentView === "custom-playlist" ? "page" : undefined}
-                title="Playlist saya"
+                className={`relative flex items-center justify-center transition-all duration-300 ${
+                  currentView === "playlists" || currentView === "custom-playlist"
+                    ? "w-11 h-11 rounded-full bg-[#1ed760] text-black shadow-[0_0_20px_rgba(30,215,96,0.5)] scale-105 font-black"
+                    : "w-11 h-11 rounded-full text-white/50 hover:text-white hover:bg-white/5"
+                }`}
+                title="My Playlist"
               >
                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={currentView === "playlists" || currentView === "custom-playlist" ? "2.5" : "2"}>
                   <path d="M9 18V5l12-2v13" />
