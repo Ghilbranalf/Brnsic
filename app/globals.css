@@ -206,22 +206,97 @@ main section {
   content-visibility: visible;
 }
 
-.brnsic-loading-indicator {
-  animation: brnsicLoad 1.25s ease-in-out infinite;
+.brnsic-loading-beat span {
+  transform-origin: bottom;
+  animation: brnsicLoadingBeat 520ms ease-in-out both;
 }
 
-@keyframes brnsicLoad {
-  from {
-    transform: translateX(-1.5rem);
-  }
-  to {
-    transform: translateX(4rem);
-  }
+.brnsic-loading-beat span:nth-child(2) {
+  animation-delay: 70ms;
+}
+
+.brnsic-loading-beat span:nth-child(3) {
+  animation-delay: 140ms;
+}
+
+@keyframes brnsicLoadingBeat {
+  0%, 100% { transform: scaleY(1); }
+  32% { transform: scaleY(0.4); }
+  68% { transform: scaleY(1.15); }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .brnsic-loading-indicator {
+  .brnsic-loading-beat span {
     animation: none;
-    transform: translateX(1.25rem);
   }
+}
+
+.brnsic-home-mix {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(5rem, 32%);
+  align-items: center;
+  gap: clamp(0.625rem, 2vw, 1.5rem);
+  padding: clamp(1rem, 2.6vw, 1.75rem);
+  border: 1px solid #294535;
+  border-radius: 1.125rem;
+  background: linear-gradient(125deg, #101411 15%, #163023 100%);
+}
+
+.brnsic-mix-art {
+  position: relative;
+  width: min(100%, 10rem);
+  aspect-ratio: 1;
+  justify-self: end;
+}
+
+.brnsic-mix-art img {
+  position: absolute;
+  width: 80%;
+  height: 80%;
+  border-radius: 0.7rem;
+  border: 1px solid #ffffff2b;
+  background: #121712;
+  box-shadow: 0 0.375rem 1rem #0007;
+}
+
+.brnsic-mix-art img:first-child {
+  z-index: 1;
+  inset: 17% auto auto 1%;
+  transform: rotate(-7deg);
+}
+
+.brnsic-mix-art img:nth-child(2) {
+  inset: 4% 1% auto auto;
+  transform: rotate(7deg);
+}
+
+.brnsic-nav-tab {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 3rem;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 0.2rem;
+  border-radius: 0.75rem;
+  color: #bebebe;
+  font-size: 0.6875rem;
+  font-weight: 650;
+  line-height: 1.1;
+}
+
+.brnsic-nav-tab:hover {
+  background-color: #ffffff10;
+  color: white;
+}
+
+.brnsic-nav-tab[aria-current="page"] {
+  background-color: #173023;
+  color: #88e7a9;
+}
+
+:is(.brnsic-mix-play, .brnsic-home-shortcut, .brnsic-nav-tab, .brnsic-search-match button):focus-visible {
+  outline: 2px solid #a1ecc0;
+  outline-offset: 2px;
 }

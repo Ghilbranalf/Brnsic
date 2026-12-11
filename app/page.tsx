@@ -2034,6 +2034,14 @@ export default function BrnsicMusicPage() {
     );
   }, [homeFilter, userPreferredArtists, topArtistName, topArtistShelfTracks, mostPlayedIndonesia, indonesiaTop50, viralIndonesia, globalTrending, activeMoodInfo, dislikedSongIds, userTaste.artistWeights, userTaste.playCounts]);
 
+  const homeMix = useMemo(() => {
+    if (homeFilter !== "all") return [];
+    const fallback = DEFAULT_CATALOG.filter((track) =>
+      !dislikedSongIds.includes(track.id) && !dislikedSongIds.includes(track.title.toLowerCase().trim())
+    );
+    return (homeMlRanked.length ? homeMlRanked : fallback).slice(0, 10).map(normalizeSong);
+  }, [homeFilter, homeMlRanked, dislikedSongIds]);
+
   // Player State Synchronization Refs (prevents stale closure looping & skips)
   const isPlayingRef = useRef<boolean>(false);
   const activeQueueRef = useRef<any[]>(activeQueue);
@@ -6906,6 +6914,10 @@ export default function BrnsicMusicPage() {
     }, 4000);
   };
 
+  const relatedSearchResults = searchTopResult?.type === "song" && searchTopResult.trackId
+    ? searchResults.filter((song) => song.trackId !== searchTopResult.trackId)
+    : searchResults;
+
   return (
     <div className="w-full max-w-[100vw] h-screen bg-black text-white flex flex-col p-0 md:p-2 gap-2 overflow-x-hidden overflow-y-hidden font-sans select-none relative">
       <audio
@@ -6948,8 +6960,10 @@ export default function BrnsicMusicPage() {
               />
               <span className="text-[2rem] font-extrabold leading-none tracking-[-0.055em]">Brnsic</span>
             </div>
-            <div className="h-0.5 w-16 overflow-hidden rounded-full bg-white/25">
-              <div className="brnsic-loading-indicator h-full w-6 rounded-full bg-white" />
+            <div className="brnsic-loading-beat flex h-4 items-end gap-1">
+              <span className="h-2 w-[3px] rounded-full bg-white/75" />
+              <span className="h-3.5 w-[3px] rounded-full bg-white" />
+              <span className="h-2.5 w-[3px] rounded-full bg-white/75" />
             </div>
           </div>
         </div>
@@ -8660,7 +8674,42 @@ export default function BrnsicMusicPage() {
           {/* VIEW: HOME VIEW */}
           {currentView === "home" && (
             <div className="p-4 sm:p-6 flex flex-col gap-8">
-              
+              {homeMix.length > 0 && (
+                <section className="brnsic-home-mix" aria-labelledby="brnsic-mix-title">
+                  <div className="min-w-0">
+                    <h1 id="brnsic-mix-title" className="text-[1.65rem] sm:text-4xl font-extrabold leading-tight tracking-tight">
+                      {homeMlRanked.length ? "Mix untukmu" : "Pilihan Brnsic"}
+                    </h1>
+                    <p className="mt-1.5 text-sm text-[#bdc9c1] line-clamp-2">
+                      {Array.from(new Set(homeMix.slice(0, 3).map((track) => track.artist))).join(" · ")}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => handlePlayFromList(homeMix[0], homeMix, 0)}
+                      className="brnsic-mix-play mt-4 inline-flex min-h-11 items-center gap-2 rounded-full bg-[#1ed760] px-4 text-sm font-extrabold text-black hover:bg-[#44e17a] active:bg-[#18ba51] transition-colors"
+                    >
+                      <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="currentColor">
+                        <path d="M8 5v14l11-7z" />
+                      </svg>
+                      Putar mix
+                    </button>
+                  </div>
+                  <div className="brnsic-mix-art" aria-hidden="true">
+                    {homeMix.slice(0, 2).map((track) => (
+                      <img
+                        key={track.id}
+                        src={track.cover}
+                        alt=""
+                        onError={handleImgError}
+                        width={128}
+                        height={128}
+                        className="object-cover"
+                      />
+                    ))}
+                  </div>
+                </section>
+              )}
+
               {/* DESKTOP FILTER CHIPS: HANYA DI BERANDA */}
               <div
                 className="hidden md:flex items-center gap-2 w-full max-w-full overflow-x-auto no-scrollbar py-1 touch-pan-x flex-nowrap select-none"
@@ -8778,14 +8827,13 @@ export default function BrnsicMusicPage() {
                 </div>
               )}
 
-              {/* SPOTIFY-STYLE QUICK ACCESS SHORTCUT CARDS (SESUAI GAMBAR 2) */}
-              <section className="grid grid-cols-2 gap-2.5 sm:gap-3">
+              <section aria-label="Akses cepat" className="grid grid-cols-2 gap-2.5 sm:gap-3">
                 {[
                   {
                     title: "Lagu yang Disukai",
                     subtitle: `${likedSongIds.length} lagu`,
                     icon: (
-                      <div className="w-12 h-12 bg-white rounded-lg flex items-center justify-center text-black flex-shrink-0 shadow-md">
+                      <div aria-hidden="true" className="size-9 bg-white/10 rounded-lg flex items-center justify-center text-white flex-shrink-0">
                         <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
                           <path d="M12 21.35 l -1.45 -1.32 C 5.4 15.36 2 12.28 2 8.5 C 2 5.42 4.42 3 7.5 3 c 1.74 0 3.41 0.81 4.5 2.09 C 13.09 3.81 14.76 3 16.5 3 C 19.58 3 22 5.42 22 8.5 c 0 3.78 -3.4 6.86 -8.55 11.54 L 12 21.35 Z" />
                         </svg>
@@ -8797,8 +8845,8 @@ export default function BrnsicMusicPage() {
                     title: "Top 50 Indonesia",
                     subtitle: "Chart harian",
                     icon: (
-                      <div className="w-12 h-12 bg-white rounded-lg flex items-center justify-center text-black font-black text-xs flex-shrink-0 tracking-wider shadow-md">
-                        TOP
+                      <div aria-hidden="true" className="size-9 bg-white/10 rounded-lg flex items-center justify-center text-white font-extrabold text-xs flex-shrink-0">
+                        50
                       </div>
                     ),
                     action: () => setCurrentView("top50-indo")
@@ -8810,8 +8858,11 @@ export default function BrnsicMusicPage() {
                         ? mostPlayedIndonesia.slice(0, 2).map((s: any) => s.artist).join(", ")
                         : "Belum ada riwayat",
                     icon: (
-                      <div className="w-12 h-12 bg-white rounded-lg flex items-center justify-center text-black font-black text-xs flex-shrink-0 tracking-wider shadow-md">
-                        HITS
+                      <div aria-hidden="true" className="size-9 bg-white/10 rounded-lg flex items-center justify-center text-white flex-shrink-0">
+                        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                          <circle cx="12" cy="12" r="9" />
+                          <path d="M12 7v5l3 2" />
+                        </svg>
                       </div>
                     ),
                     action: () => setCurrentView("most-played-indo")
@@ -8820,33 +8871,36 @@ export default function BrnsicMusicPage() {
                     title: "Viral 50",
                     subtitle: "TikTok & Reels",
                     icon: (
-                      <div className="w-12 h-12 bg-white rounded-lg flex items-center justify-center text-black font-black text-xs flex-shrink-0 tracking-wider shadow-md">
-                        VIRAL
+                      <div aria-hidden="true" className="size-9 bg-white/10 rounded-lg flex items-center justify-center text-white flex-shrink-0">
+                        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M3 17l6-6 4 4 7-8m-6 0h6v6" />
+                        </svg>
                       </div>
                     ),
                     action: () => setCurrentView("viral-indo")
                   }
                 ].map((item, i) => (
-                  <div
+                  <button
                     key={i}
+                    type="button"
                     onClick={item.action}
-                    className="h-16 liquid-glass-card hover:bg-white/10 rounded-2xl p-2 flex items-center gap-3 cursor-pointer transition group shadow-md min-w-0 border border-white/10 active:scale-[0.99]"
+                    className="brnsic-home-shortcut min-h-16 bg-[#101010] border border-white/10 hover:bg-white/10 rounded-xl p-2 flex items-center gap-2 text-left cursor-pointer transition-colors min-w-0"
                   >
                     {item.icon}
                     <div className="min-w-0 flex-1 pr-1">
-                      <span className="font-bold text-xs sm:text-sm text-white truncate block leading-snug">
+                      <span className="font-bold text-xs sm:text-sm text-white block leading-snug">
                         {item.title}
                       </span>
                       <span className="text-[10px] sm:text-[11px] text-[#b3b3b3] truncate block mt-0.5 font-medium">
                         {item.subtitle}
                       </span>
                     </div>
-                  </div>
+                  </button>
                 ))}
               </section>
 
               {/* SHELF 0: DIBUAT KHUSUS UNTUK KAMU */}
-              <section>
+              {homeMlRanked.length > 0 && <section>
                 <div className="flex items-end justify-between mb-4">
                   <div>
                     <h2 className="text-xl sm:text-2xl font-bold text-white mt-0.5">
@@ -8903,7 +8957,7 @@ export default function BrnsicMusicPage() {
                     </div>
                   ))}
                 </div>
-              </section>
+              </section>}
 
               {/* SHELF 1: TOP 50 INDONESIA */}
               <section>
@@ -9166,15 +9220,16 @@ export default function BrnsicMusicPage() {
                     autoCorrect="off"
                     spellCheck="false"
                     placeholder="Cari lagu, artis, atau album..."
+                    aria-label="Cari lagu, artis, atau album"
                     value={searchQuery}
                     onChange={(e) => handleSearchInput(e.target.value)}
-                    className="w-full h-12 rounded-full bg-[#242424] pl-11 pr-10 text-sm text-white placeholder-[#b3b3b3] outline-none border border-transparent focus:border-white transition"
+                    className="w-full h-12 rounded-xl bg-[#181818] pl-11 pr-12 text-base text-white placeholder-[#b3b3b3] outline-none border border-white/15 focus:border-white/70 transition-colors"
                   />
                   {searchQuery && (
                     <button
                       type="button"
                       onClick={handleClearSearch}
-                      className="absolute right-3.5 top-1/2 -translate-y-1/2 text-[#b3b3b3] hover:text-white p-1.5 flex items-center justify-center transition"
+                      className="absolute right-0 top-1/2 -translate-y-1/2 size-11 rounded-lg text-[#b3b3b3] hover:text-white flex items-center justify-center transition-colors"
                       title="Hapus pencarian"
                     >
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
@@ -9240,10 +9295,10 @@ export default function BrnsicMusicPage() {
 
               {searchQuery ? (
                 <div>
-                  <div className="flex items-center justify-between mb-4">
-                    <div>
-                      <h1 className="text-xl font-black text-white">
-                        {isSearching && searchResults.length === 0 ? "Mencari di seluruh dunia..." : `Hasil untuk "${searchQuery}"`}
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+                    <div className="min-w-0 max-w-full">
+                      <h1 className="text-xl font-extrabold tracking-tight text-white break-words">
+                        Hasil untuk “{searchQuery}”
                       </h1>
                       {searchCorrectedQuery && (
                         <p className="text-xs text-[#1ed760] font-semibold mt-1 flex items-center gap-1.5">
@@ -9253,17 +9308,14 @@ export default function BrnsicMusicPage() {
                         </p>
                       )}
                     </div>
-                    {isSearching && (
-                      <div className="flex items-center gap-2 text-xs text-[#1ed760] font-semibold">
-                        <span className="w-2 h-2 rounded-full bg-[#1ed760] animate-ping"></span>
-                        <span>Mencocokkan lagu...</span>
-                      </div>
+                    {isSearching && searchResults.length > 0 && (
+                      <p role="status" className="text-xs text-[#b3b3b3]">Memperbarui hasil…</p>
                     )}
                   </div>
 
                   {isSearching && searchResults.length === 0 ? (
-                    <div className="py-20 flex items-center justify-center">
-                      <BrnsicLoader size="lg" text="Mencari lagu, artis &amp; album terverifikasi..." />
+                    <div role="status" className="py-20 flex items-center justify-center">
+                      <BrnsicLoader size="lg" text="Mencari lagu, artis, atau album…" />
                     </div>
                   ) : searchResults.length > 0 || searchArtists.length > 0 || searchAlbums.length > 0 ? (
                     <>
@@ -9331,97 +9383,60 @@ export default function BrnsicMusicPage() {
                                     </button>
                                   </div>
                                 ) : (
-                                  /* TOP RESULT: SONG CARD */
-                                  <div
-                                    onClick={() => playSearchedSong(searchTopResult, 0)}
-                                    className="bg-white/5 hover:bg-white/10 p-5 rounded-3xl flex flex-col justify-between group cursor-pointer transition relative border border-white/5 h-full min-h-[220px]"
-                                  >
-                                    <div className="w-24 h-24 rounded-2xl overflow-hidden shadow-2xl relative mb-3">
-                                      <img
-                                        src={searchTopResult.artworkUrl100}
-                                        alt="top result thumb"
-                                        onError={handleImgError}
-                                        className="w-full h-full object-cover group-hover:scale-105 transition duration-500"
-                                      />
-                                    </div>
-                                    <div className="pr-16 min-w-0 max-w-full">
-                                      <MarqueeText
-                                        text={searchTopResult.trackName}
-                                        className="text-2xl font-black text-white tracking-tight group-hover:text-[#1ed760] transition"
-                                      />
-                                      <div className="flex items-center gap-2 mt-1 min-w-0">
-                                        <span className="text-xs bg-white/10 text-white font-bold px-2 py-0.5 rounded-full flex-shrink-0">
-                                          Lagu
-                                        </span>
-                                        <span className="text-xs text-[#b3b3b3] font-semibold truncate min-w-0">
-                                          {searchTopResult.artistName}
-                                        </span>
-                                      </div>
-
-                                      {/* Quick Queue Controls */}
-                                      <div className="flex items-center gap-2 mt-3 pt-2 border-t border-white/5">
-                                        <button
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            addToNextQueue({
-                                              id: searchTopResult.trackId,
-                                              title: searchTopResult.trackName,
-                                              artist: searchTopResult.artistName,
-                                              album: searchTopResult.album || "Single",
-                                              cover: searchTopResult.artworkUrl100,
-                                              duration: searchTopResult.duration
-                                            });
-                                          }}
-                                          className="text-[11px] px-2.5 py-1 rounded-full bg-white/10 hover:bg-[#1ed760] hover:text-black text-white font-bold transition flex items-center gap-1 cursor-pointer"
-                                          title="Putar lagu ini berikutnya"
-                                        >
-                                          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                                            <polygon points="5 4 15 12 5 20 5 4"></polygon>
-                                            <line x1="19" y1="5" x2="19" y2="19"></line>
-                                          </svg>
-                                          <span>Putar Berikutnya</span>
-                                        </button>
-                                        <button
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            addToQueueEnd({
-                                              id: searchTopResult.trackId,
-                                              title: searchTopResult.trackName,
-                                              artist: searchTopResult.artistName,
-                                              album: searchTopResult.album || "Single",
-                                              cover: searchTopResult.artworkUrl100,
-                                              duration: searchTopResult.duration
-                                            });
-                                          }}
-                                          className="text-[11px] px-2.5 py-1 rounded-full bg-white/10 hover:bg-white/20 text-white/80 font-semibold transition cursor-pointer"
-                                          title="Tambahkan ke antrean"
-                                        >
-                                          + Antrean
-                                        </button>
-                                      </div>
-                                    </div>
-
-                                    {/* Floating Play Button */}
+                                  <div className="brnsic-search-match rounded-2xl border border-white/10 bg-[#141414] p-3">
                                     <button
-                                      className="absolute bottom-5 right-5 w-12 h-12 rounded-full bg-[#1ed760] text-black shadow-xl flex items-center justify-center hover:scale-105 active:scale-95 transition"
+                                      type="button"
+                                      onClick={() => playSearchedSong(searchTopResult, 0)}
+                                      className="group flex w-full items-center gap-3 rounded-xl text-left"
+                                      aria-label={`Putar ${searchTopResult.trackName}`}
                                       title="Putar Lagu Ini"
                                     >
-                                      <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
-                                        <path d="M8 5v14l11-7z" />
-                                      </svg>
+                                      <img
+                                        src={searchTopResult.artworkUrl100}
+                                        alt=""
+                                        width={56}
+                                        height={56}
+                                        onError={handleImgError}
+                                        className="size-14 shrink-0 rounded-lg object-cover"
+                                      />
+                                      <span className="min-w-0 flex-1">
+                                        <span className="block line-clamp-2 text-base font-extrabold leading-tight">{searchTopResult.trackName}</span>
+                                        <span className="mt-1 block truncate text-sm text-[#b3b3b3]">{searchTopResult.artistName}</span>
+                                      </span>
+                                      <span aria-hidden="true" className="grid size-11 shrink-0 place-items-center rounded-full bg-[#1ed760] text-black transition-colors group-hover:bg-[#44e17a] group-active:bg-[#18ba51]">
+                                        <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor">
+                                          <path d="M8 5v14l11-7z" />
+                                        </svg>
+                                      </span>
                                     </button>
+                                    <div className="mt-3 flex flex-wrap gap-x-1 border-t border-white/10 pt-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => addToNextQueue(searchTopResult)}
+                                        className="min-h-11 rounded-lg px-2.5 text-xs font-semibold text-[#d0d0d0] hover:bg-white/10 hover:text-white"
+                                      >
+                                        Putar berikutnya
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => addToQueueEnd(searchTopResult)}
+                                        className="min-h-11 rounded-lg px-2.5 text-xs font-semibold text-[#d0d0d0] hover:bg-white/10 hover:text-white"
+                                      >
+                                        Tambah ke antrean
+                                      </button>
+                                    </div>
                                   </div>
                                 )}
                               </div>
                             )}
 
                             {/* MATCHING SONGS LIST (TOP 4 TRACKS) */}
-                            <div className={`col-span-12 ${searchTopResult ? "md:col-span-7" : "md:col-span-12"} flex flex-col gap-2`}>
+                            {relatedSearchResults.length > 0 && <div className={`col-span-12 ${searchTopResult ? "md:col-span-7" : "md:col-span-12"} flex flex-col gap-2`}>
                               <span className="text-xs font-black uppercase tracking-wider text-white/50">
                                 {searchTopResult?.type === "artist" ? `Lagu Terpopuler ${searchTopResult.title}` : "Lagu Terkait"}
                               </span>
                               <div className="flex flex-col gap-1">
-                                {searchResults.slice(0, 4).map((song, i) => (
+                                {relatedSearchResults.slice(0, 4).map((song, i) => (
                                   <div
                                     key={song.trackId || i}
                                     onClick={() => playSearchedSong(song, i)}
@@ -9492,7 +9507,7 @@ export default function BrnsicMusicPage() {
                                   </div>
                                 ))}
                               </div>
-                            </div>
+                            </div>}
                           </div>
 
                           {/* 2. ARTISTS SECTION (PROFIL ARTIS SPOTIFY) */}
@@ -9589,13 +9604,13 @@ export default function BrnsicMusicPage() {
                           )}
 
                           {/* 4. REMAINING SONGS FULL LIST */}
-                          {searchResults.length > 4 && (
+                          {relatedSearchResults.length > 4 && (
                             <section className="flex flex-col gap-2 pt-2 border-t border-white/5">
                               <span className="text-xs font-black uppercase tracking-wider text-white/50 mb-1">
                                 Semua Lagu Lainnya
                               </span>
                               <div className="flex flex-col gap-1">
-                                {searchResults.slice(4).map((song, i) => (
+                                {relatedSearchResults.slice(4).map((song, i) => (
                                   <div
                                     key={song.trackId || i + 4}
                                     onClick={() => playSearchedSong(song, i + 4)}
@@ -10874,23 +10889,21 @@ export default function BrnsicMusicPage() {
         {/* Floating Liquid Glass Tab Bar (Mobile & iPad - Image 1) */}
         {!isMobilePlayerOpen && (
           <div className="flex justify-center px-4 w-full">
-            <nav className="pointer-events-auto bg-black/95 rounded-full px-3 py-1.5 flex items-center justify-between gap-4 sm:gap-6 shadow-[0_15px_35px_rgba(0,0,0,0.85)] border border-white/15 max-w-[280px] sm:max-w-xs w-full">
+            <nav aria-label="Navigasi utama" className="pointer-events-auto bg-[#111] rounded-2xl p-1 flex items-center gap-1 shadow-[0_8px_26px_rgba(0,0,0,0.75)] border border-white/15 max-w-[340px] w-full">
               {/* Tab 1: Home */}
               <button
                 onClick={() => {
                   setMobileNavTab("home");
                   setCurrentView("home");
                 }}
-                className={`relative flex items-center justify-center transition-all duration-300 ${
-                  currentView === "home"
-                    ? "w-11 h-11 rounded-full bg-[#1ed760] text-black shadow-[0_0_20px_rgba(30,215,96,0.5)] scale-105 font-black"
-                    : "w-11 h-11 rounded-full text-white/50 hover:text-white hover:bg-white/5"
-                }`}
-                title="Home"
+                type="button"
+                className="brnsic-nav-tab"
+                aria-current={currentView === "home" ? "page" : undefined}
               >
-                <svg width="22" height="22" viewBox="0 0 24 24" fill={currentView === "home" ? "currentColor" : "none"} stroke="currentColor" strokeWidth={currentView === "home" ? "0" : "2"}>
+                <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill={currentView === "home" ? "currentColor" : "none"} stroke="currentColor" strokeWidth={currentView === "home" ? "0" : "2"}>
                   <path d="M12.5 3.247a1 1 0 0 0-1 0L4 7.577V20h4.5v-6a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v6H20V7.577l-7.5-4.33z" fill={currentView === "home" ? "currentColor" : "none"} />
                 </svg>
+                <span>Beranda</span>
               </button>
 
               {/* Tab 2: Liked Songs (Heart) */}
@@ -10899,16 +10912,14 @@ export default function BrnsicMusicPage() {
                   setMobileNavTab("liked");
                   setCurrentView("liked");
                 }}
-                className={`relative flex items-center justify-center transition-all duration-300 ${
-                  currentView === "liked"
-                    ? "w-11 h-11 rounded-full bg-[#1ed760] text-black shadow-[0_0_20px_rgba(30,215,96,0.5)] scale-105 font-black"
-                    : "w-11 h-11 rounded-full text-white/50 hover:text-white hover:bg-white/5"
-                }`}
-                title="Lagu yang Disukai"
+                type="button"
+                className="brnsic-nav-tab"
+                aria-current={currentView === "liked" ? "page" : undefined}
               >
-                <svg width="22" height="22" viewBox="0 0 24 24" fill={currentView === "liked" ? "currentColor" : "none"} stroke="currentColor" strokeWidth="2">
+                <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill={currentView === "liked" ? "currentColor" : "none"} stroke="currentColor" strokeWidth="2">
                   <path d="M12 21.35 l -1.45 -1.32 C 5.4 15.36 2 12.28 2 8.5 C 2 5.42 4.42 3 7.5 3 c 1.74 0 3.41 0.81 4.5 2.09 C 13.09 3.81 14.76 3 16.5 3 C 19.58 3 22 5.42 22 8.5 c 0 3.78 -3.4 6.86 -8.55 11.54 L 12 21.35 Z" />
                 </svg>
+                <span>Disukai</span>
               </button>
 
               {/* Tab 3: Search (Cari) */}
@@ -10917,17 +10928,15 @@ export default function BrnsicMusicPage() {
                   setMobileNavTab("search");
                   setCurrentView("search");
                 }}
-                className={`relative flex items-center justify-center transition-all duration-300 ${
-                  currentView === "search"
-                    ? "w-11 h-11 rounded-full bg-[#1ed760] text-black shadow-[0_0_20px_rgba(30,215,96,0.5)] scale-105 font-black"
-                    : "w-11 h-11 rounded-full text-white/50 hover:text-white hover:bg-white/5"
-                }`}
-                title="Cari"
+                type="button"
+                className="brnsic-nav-tab"
+                aria-current={currentView === "search" ? "page" : undefined}
               >
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={currentView === "search" ? "2.8" : "2"}>
+                <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={currentView === "search" ? "2.8" : "2"}>
                   <circle cx="11" cy="11" r="8"></circle>
                   <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
                 </svg>
+                <span>Cari</span>
               </button>
 
               {/* Tab 4: My Playlist */}
@@ -10936,18 +10945,16 @@ export default function BrnsicMusicPage() {
                   setMobileNavTab("library");
                   setCurrentView("playlists");
                 }}
-                className={`relative flex items-center justify-center transition-all duration-300 ${
-                  currentView === "playlists" || currentView === "custom-playlist"
-                    ? "w-11 h-11 rounded-full bg-[#1ed760] text-black shadow-[0_0_20px_rgba(30,215,96,0.5)] scale-105 font-black"
-                    : "w-11 h-11 rounded-full text-white/50 hover:text-white hover:bg-white/5"
-                }`}
-                title="My Playlist"
+                type="button"
+                className="brnsic-nav-tab"
+                aria-current={currentView === "playlists" || currentView === "custom-playlist" ? "page" : undefined}
               >
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={currentView === "playlists" || currentView === "custom-playlist" ? "2.5" : "2"}>
+                <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={currentView === "playlists" || currentView === "custom-playlist" ? "2.5" : "2"}>
                   <path d="M9 18V5l12-2v13" />
                   <circle cx="6" cy="18" r="3" fill={currentView === "playlists" || currentView === "custom-playlist" ? "currentColor" : "none"} />
                   <circle cx="18" cy="16" r="3" fill={currentView === "playlists" || currentView === "custom-playlist" ? "currentColor" : "none"} />
                 </svg>
+                <span>Playlist</span>
               </button>
             </nav>
           </div>
