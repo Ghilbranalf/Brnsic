@@ -20,7 +20,6 @@ import {
   SeasonalThemeInfo,
   getSeasonalTheme
 } from "@/lib/seasonal";
-import BrnsicThreeLoader from "@/components/BrnsicThreeLoader";
 
 // --- Types ---
 interface LyricLine {
@@ -1527,9 +1526,6 @@ declare global {
 }
 
 export default function BrnsicMusicPage() {
-  // 1. Splash Screen State
-  const [showSplash, setShowSplash] = useState<boolean>(true);
-
   // 2. Playback State - Restores from cache or starts fresh
   const [currentTrack, setCurrentTrack] = useState<Track>(() => {
     if (typeof window !== "undefined") {
@@ -2317,14 +2313,6 @@ export default function BrnsicMusicPage() {
     }, 1800);
     return () => clearTimeout(timer);
   }, [activeQueueIndex, activeQueue, isPlaying, isLoadingSong]);
-
-  // 1. Splash Screen Timer
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setShowSplash(false);
-    }, 1800);
-    return () => clearTimeout(timer);
-  }, []);
 
   // Synchronize Player Engine Refs
   useEffect(() => {
@@ -6945,7 +6933,26 @@ export default function BrnsicMusicPage() {
           O. MANDATORY AUTHENTICATION: FULLSCREEN WELCOME GATE (OPSI A)
           ==================================================================== */}
       {isAuthChecking ? (
-        <BrnsicThreeLoader fallbackIconSrc={BRNSIC_APP_ICON_B64} />
+        <div className="fixed inset-0 z-[120] grid place-items-center bg-black" role="status">
+          <span className="sr-only">Memuat Brnsic</span>
+          <div aria-hidden="true" className="flex flex-col items-center gap-4">
+            <div className="flex items-center gap-1.5">
+              <img
+                src="/app-icon.png"
+                alt=""
+                width={48}
+                height={48}
+                fetchPriority="high"
+                onError={(event) => { event.currentTarget.src = BRNSIC_APP_ICON_B64; }}
+                className="brnsic-loading-logo block size-12 object-contain"
+              />
+              <span className="text-[2rem] font-extrabold leading-none tracking-[-0.055em]">Brnsic</span>
+            </div>
+            <div className="h-0.5 w-16 overflow-hidden rounded-full bg-white/25">
+              <div className="brnsic-loading-indicator h-full w-6 rounded-full bg-white" />
+            </div>
+          </div>
+        </div>
       ) : !currentUser ? (
         <div className="fixed inset-0 z-[110] bg-black text-white flex flex-col justify-between p-6 sm:p-12 overflow-y-auto no-scrollbar font-sans select-none animate-fadeIn">
           {/* Top Brand Bar */}
@@ -7085,25 +7092,6 @@ export default function BrnsicMusicPage() {
         </div>
       ) : (
         <>
-          {/* ====================================================================
-              0. INTRO SPLASH SCREEN (IMAGE 2)
-              ==================================================================== */}
-          {showSplash && (
-            <div
-              onClick={() => setShowSplash(false)}
-              className="fixed inset-0 z-[100] bg-black flex flex-col items-center justify-center cursor-pointer select-none transition-opacity duration-700 animate-fadeIn"
-            >
-              <div className="relative flex flex-col items-center justify-center gap-6">
-                <div className="absolute w-80 h-80 bg-white/[0.08] rounded-full blur-[100px] pointer-events-none" />
-                <img
-                  src="/brand-wordmark.png"
-                  alt="Brnsic"
-                  className="w-64 sm:w-80 h-auto max-h-28 object-contain relative z-10 drop-shadow-[0_0_40px_rgba(255,255,255,0.45)] transform hover:scale-105 transition"
-                />
-              </div>
-            </div>
-          )}
-
       {/* 
         MASTER YOUTUBE AUDIO ENGINE & CONTINUOUS BACKGROUND KEEPALIVE ANCHOR:
         Rendered with opacity: 1 behind the UI (zIndex: -50) so Blink/Chromium never throttles or suspends media decoding.
