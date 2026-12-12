@@ -271,6 +271,7 @@ main section {
 }
 
 .brnsic-nav-tab {
+  --brnsic-focus-color: theme("colors.spotify.green");
   display: flex;
   flex: 1 1 0;
   min-width: 0;
@@ -280,7 +281,7 @@ main section {
   flex-direction: column;
   gap: 0.2rem;
   border-radius: 9999px;
-  color: #bebebe;
+  color: theme("colors.spotify.sub");
   font-size: 0.6875rem;
   font-weight: 650;
   line-height: 1.1;
@@ -292,18 +293,18 @@ main section {
 }
 
 .brnsic-nav-tab[aria-current="page"] {
-  background-color: #173023;
-  color: #88e7a9;
+  background-color: theme("colors.spotify.green");
+  color: var(--background);
 }
 
 :is(.brnsic-mix-play, .brnsic-home-shortcut, .brnsic-nav-tab, .brnsic-search-match button):focus-visible {
-  outline: 2px solid #a1ecc0;
+  outline: 2px solid var(--brnsic-focus-color, #a1ecc0);
   outline-offset: 2px;
 }
 
 .brnsic-cinema {
   --cinema-edge: clamp(0.75rem, 3vw, 2.5rem);
-  --cinema-accent: #66e297;
+  --cinema-accent: theme("colors.spotify.green");
   position: fixed;
   inset: 0;
   z-index: 50;
@@ -311,8 +312,8 @@ main section {
   overflow: hidden;
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
-  background: #000;
-  color: #fff;
+  background: var(--background);
+  color: var(--foreground);
   padding-top: env(safe-area-inset-top);
   padding-bottom: env(safe-area-inset-bottom);
 }
@@ -329,7 +330,8 @@ main section {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  filter: blur(52px) saturate(1.2);
+  filter: blur(52px) grayscale(1);
+  opacity: 0.38;
   transform: scale(1.12);
 }
 
@@ -337,11 +339,13 @@ main section {
   content: "";
   position: absolute;
   inset: 0;
-  background: linear-gradient(155deg, #0008, #000c 48%, #000f 100%);
+  background:
+    radial-gradient(ellipse at 22% 30%, theme("colors.spotify.green / 20%"), transparent 60%),
+    linear-gradient(155deg, #0007, #000b 55%, #000 100%);
 }
 
-.brnsic-cinema[data-mode="lyrics-only"] .brnsic-cinema-backdrop::after {
-  background: linear-gradient(155deg, #000b, #000d 48%, #000f 100%);
+.brnsic-cinema[data-mode="lyrics-only"] .brnsic-cinema-backdrop img {
+  opacity: 0.22;
 }
 
 .brnsic-cinema-header {
@@ -378,14 +382,14 @@ main section {
   gap: 0.2rem;
   border: 1px solid #ffffff24;
   border-radius: 9999px;
-  background: #111;
+  background: theme("colors.spotify.dark");
 }
 
 .brnsic-cinema-modes button {
   min-height: 2.75rem;
   padding-inline: 0.3rem;
   border-radius: 9999px;
-  color: #c2c5c4;
+  color: theme("colors.spotify.sub");
   font-size: 0.75rem;
   font-weight: 750;
   line-height: 1.2;
@@ -393,13 +397,13 @@ main section {
 }
 
 .brnsic-cinema-modes button:hover {
-  background: #262626;
-  color: #fff;
+  background: theme("colors.spotify.hover");
+  color: var(--foreground);
 }
 
 .brnsic-cinema-modes button[aria-pressed="true"] {
-  background: #f0f3f1;
-  color: #101512;
+  background: var(--cinema-accent);
+  color: var(--background);
 }
 
 .brnsic-cinema-icon {
@@ -593,13 +597,13 @@ button.brnsic-cinema-line:hover {
   width: 3rem;
   height: 3rem;
   margin-inline: 0.18rem;
-  background: #f0f3f1;
-  color: #101512;
+  background: var(--cinema-accent);
+  color: var(--background);
 }
 
 .brnsic-cinema-play:hover,
 .brnsic-cinema-play:active {
-  background: var(--cinema-accent);
+  background: theme("colors.spotify.green-hover");
 }
 
 .brnsic-cinema-timeline {

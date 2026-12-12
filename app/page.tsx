@@ -10656,7 +10656,7 @@ export default function BrnsicMusicPage() {
         {/* Floating Liquid Glass Tab Bar (Mobile & iPad - Image 1) */}
         {!isMobilePlayerOpen && (
           <div className="flex justify-center px-4 w-full">
-            <nav aria-label="Navigasi utama" className="pointer-events-auto bg-[#111] rounded-full p-1 flex items-center gap-1 shadow-[0_8px_26px_rgba(0,0,0,0.75)] border border-white/15 max-w-[340px] w-full">
+            <nav aria-label="Navigasi utama" className="pointer-events-auto bg-spotify-dark rounded-full p-1 flex items-center gap-1 shadow-[0_8px_26px_rgba(0,0,0,0.75)] border border-white/15 max-w-[340px] w-full">
               {/* Tab 1: Home */}
               <button
                 onClick={() => {
