@@ -279,7 +279,7 @@ main section {
   justify-content: center;
   flex-direction: column;
   gap: 0.2rem;
-  border-radius: 0.75rem;
+  border-radius: 9999px;
   color: #bebebe;
   font-size: 0.6875rem;
   font-weight: 650;
@@ -377,14 +377,14 @@ main section {
   padding: 0.2rem;
   gap: 0.2rem;
   border: 1px solid #ffffff24;
-  border-radius: 0.75rem;
+  border-radius: 9999px;
   background: #111;
 }
 
 .brnsic-cinema-modes button {
   min-height: 2.75rem;
   padding-inline: 0.3rem;
-  border-radius: 0.5rem;
+  border-radius: 9999px;
   color: #c2c5c4;
   font-size: 0.75rem;
   font-weight: 750;
