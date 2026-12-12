@@ -2173,7 +2173,8 @@ export default function BrnsicMusicPage() {
   const searchDebounceRef = useRef<NodeJS.Timeout | null>(null);
   const activeLyricRef = useRef<HTMLDivElement | null>(null);
   const mobileActiveLyricRef = useRef<HTMLDivElement | null>(null);
-  const zoomedActiveLyricRef = useRef<HTMLDivElement | null>(null);
+  const zoomedActiveLyricRef = useRef<HTMLButtonElement | null>(null);
+  const zoomedCloseRef = useRef<HTMLButtonElement | null>(null);
   const lyricsScrollContainerRef = useRef<HTMLDivElement | null>(null);
   const mobileLyricsScrollRef = useRef<HTMLDivElement | null>(null);
   const zoomedLyricsScrollRef = useRef<HTMLDivElement | null>(null);
@@ -6631,6 +6632,17 @@ export default function BrnsicMusicPage() {
     return -1;
   }, () => -1);
 
+  useEffect(() => {
+    if (!isZoomed) return;
+    const previousFocus = document.activeElement;
+    zoomedCloseRef.current?.focus({ preventScroll: true });
+    return () => {
+      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) {
+        previousFocus.focus({ preventScroll: true });
+      }
+    };
+  }, [isZoomed]);
+
   // Smoothly center active lyric line WITHOUT rapid 100ms jitter/glitching
   useEffect(() => {
     if (userIsScrollingLyrics) return;
@@ -6642,7 +6654,8 @@ export default function BrnsicMusicPage() {
       const currentScroll = container.scrollTop;
       const targetTop =
         currentScroll + (elRect.top - containerRect.top) - containerRect.height / 2 + elRect.height / 2;
-      container.scrollTo({ top: Math.max(0, targetTop), behavior: "smooth" });
+      const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      container.scrollTo({ top: Math.max(0, targetTop), behavior: reducedMotion ? "instant" : "smooth" });
     };
 
     if (mobileTab === "lyrics" && mobileActiveLyricRef.current && mobileLyricsScrollRef.current) {
@@ -6652,7 +6665,7 @@ export default function BrnsicMusicPage() {
     if (isZoomed && zoomedActiveLyricRef.current && zoomedLyricsScrollRef.current) {
       smoothCenter(zoomedLyricsScrollRef.current, zoomedActiveLyricRef.current);
     }
-  }, [currentTrack.id, currentTrack.lyrics, activeLyricIdx, isZoomed, isMobilePlayerOpen, mobileTab, userIsScrollingLyrics]);
+  }, [currentTrack.id, currentTrack.lyrics, activeLyricIdx, isZoomed, zoomMode, isMobilePlayerOpen, mobileTab, userIsScrollingLyrics]);
 
   const handleUserScroll = () => {
     setUserIsScrollingLyrics(true);
@@ -10802,6 +10815,20 @@ export default function BrnsicMusicPage() {
                   <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
                 </svg>
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsMobilePlayerOpen(false);
+                  setIsZoomed(true);
+                }}
+                className="grid size-11 shrink-0 place-items-center rounded-full liquid-glass-pill text-white/80 hover:text-white"
+                aria-label="Buka mode layar penuh"
+                title="Buka mode layar penuh"
+              >
+                <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                  <path d="M14 4h6v6M20 4l-6 6M10 20H4v-6m0 6 6-6" />
+                </svg>
+              </button>
             </div>
           </header>
 
@@ -11407,165 +11434,203 @@ export default function BrnsicMusicPage() {
         </div>
       )}
 
-      {/* ====================================================================
-          6. DESKTOP CINEMA ZOOM (FULLSCREEN)
-          ==================================================================== */}
+
       {isZoomed && (
-        <div className="fixed inset-0 z-50 bg-black flex flex-col p-6 animate-fadeIn overflow-hidden">
-          {/* DYNAMIC AMBIENT BLURRED ALBUM ARTWORK BACKDROP */}
-          <div className="absolute inset-0 overflow-hidden pointer-events-none z-0">
+        <div
+          className="brnsic-cinema"
+          data-mode={zoomMode}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="cinema-track-title"
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              setIsZoomed(false);
+            } else if (event.key === "Tab") {
+              const controls = event.currentTarget.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled)");
+              const first = controls[0];
+              const last = controls[controls.length - 1];
+              if (event.shiftKey && document.activeElement === first) {
+                event.preventDefault();
+                last?.focus();
+              } else if (!event.shiftKey && document.activeElement === last) {
+                event.preventDefault();
+                first?.focus();
+              }
+            }
+          }}
+        >
+          <div className="brnsic-cinema-backdrop" aria-hidden="true">
             <img
-              src={currentTrack.canvasImg || currentTrack.cover}
-              alt="ambient-bg"
+              key={currentTrack.id}
+              src={currentTrack.cover}
+              alt=""
               onError={handleImgError}
-              className="w-full h-full object-cover scale-150 blur-3xl opacity-45 brightness-75 contrast-125 transform transition-all duration-1000"
             />
-            <div className="absolute inset-0 bg-black/70 backdrop-blur-2xl" />
-            <div className="absolute inset-0 bg-gradient-to-b from-black/60 via-black/20 to-black/90" />
           </div>
-          <header className="relative z-10 flex flex-col md:flex-row md:items-center justify-between pb-4 border-b border-white/10 gap-3 flex-shrink-0">
-            {/* Top Row on Mobile / Left & Right on Desktop */}
-            <div className="flex items-center justify-between gap-3 w-full md:w-auto md:flex-1 md:min-w-0 md:max-w-md">
-              <div className="flex items-center gap-3 min-w-0 flex-1">
-                <img
-                  src={currentTrack.cover}
-                  alt="thumb"
-                  onError={handleImgError}
-                  className="w-11 h-11 rounded-xl object-cover shadow-lg flex-shrink-0"
-                />
-                <div className="min-w-0 flex-1">
-                  <div className="font-extrabold text-white text-sm sm:text-base tracking-tight truncate">
-                    {currentTrack.title}
-                  </div>
-                  <div className="text-xs text-[#b3b3b3] font-medium truncate mt-0.5">
-                    {currentTrack.artist} • {currentTrack.album}
-                  </div>
-                </div>
+
+          <header className="brnsic-cinema-header">
+            <div className="brnsic-cinema-track">
+              <img src={currentTrack.cover} alt="" onError={handleImgError} width={44} height={44} />
+              <div className="min-w-0">
+                <h2 id="cinema-track-title" className="truncate font-extrabold tracking-tight">{currentTrack.title}</h2>
+                <p className="truncate text-xs text-[#c2c5c4]">{currentTrack.artist}</p>
               </div>
-
-              {/* Mobile Close Button (Top-Right) */}
-              <button
-                onClick={() => setIsZoomed(false)}
-                className="md:hidden w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 active:scale-95 flex items-center justify-center text-white transition shadow border border-white/10 flex-shrink-0"
-                title="Tutup Layar Penuh (Esc)"
-              >
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                  <line x1="18" y1="6" x2="6" y2="18"></line>
-                  <line x1="6" y1="6" x2="18" y2="18"></line>
-                </svg>
-              </button>
             </div>
 
-            {/* Mode Switcher Pills (Responsive & Clean) */}
-            <div className="flex items-center justify-center bg-[#1f1f1f]/80 backdrop-blur-md rounded-full p-1 border border-white/10 shadow-lg w-full md:w-auto self-center">
-              <button
-                onClick={() => setZoomMode("both")}
-                className={`flex-1 md:flex-initial px-3.5 sm:px-4 py-1.5 rounded-full text-xs font-bold transition text-center whitespace-nowrap ${
-                  zoomMode === "both" ? "bg-white text-black shadow-md" : "text-white/70 hover:text-white"
-                }`}
-              >
-                Lirik &amp; Video
-              </button>
-              <button
-                onClick={() => setZoomMode("lyrics-only")}
-                className={`flex-1 md:flex-initial px-3.5 sm:px-4 py-1.5 rounded-full text-xs font-bold transition text-center whitespace-nowrap ${
-                  zoomMode === "lyrics-only" ? "bg-white text-black shadow-md" : "text-white/70 hover:text-white"
-                }`}
-              >
-                Fokus Lirik
-              </button>
-              <button
-                onClick={() => setZoomMode("video-only")}
-                className={`flex-1 md:flex-initial px-3.5 sm:px-4 py-1.5 rounded-full text-xs font-bold transition text-center whitespace-nowrap ${
-                  zoomMode === "video-only" ? "bg-white text-black shadow-md" : "text-white/70 hover:text-white"
-                }`}
-              >
-                Fokus Video
-              </button>
+            <div className="brnsic-cinema-modes" role="group" aria-label="Mode layar penuh">
+              {([
+                ["both", "Lirik & Video"],
+                ["lyrics-only", "Fokus Lirik"],
+                ["video-only", "Fokus Video"],
+              ] as const).map(([mode, label]) => (
+                <button type="button" key={mode} onClick={() => setZoomMode(mode)} aria-pressed={zoomMode === mode}>
+                  {label}
+                </button>
+              ))}
             </div>
 
-            {/* Desktop Close Button (Right) */}
-            <div className="hidden md:flex items-center justify-end flex-shrink-0">
-              <button
-                onClick={() => setIsZoomed(false)}
-                className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 active:scale-95 flex items-center justify-center text-white transition shadow border border-white/10"
-                title="Tutup Layar Penuh (Esc)"
-              >
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                  <line x1="18" y1="6" x2="6" y2="18"></line>
-                  <line x1="6" y1="6" x2="18" y2="18"></line>
-                </svg>
-              </button>
-            </div>
+            <button
+              type="button"
+              ref={zoomedCloseRef}
+              onClick={() => setIsZoomed(false)}
+              className="brnsic-cinema-icon brnsic-cinema-close"
+              aria-label="Tutup layar penuh"
+              title="Tutup layar penuh (Esc)"
+            >
+              <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                <path d="m6 6 12 12M18 6 6 18" />
+              </svg>
+            </button>
           </header>
 
-          <div className="relative z-10 flex-1 grid grid-cols-1 md:grid-cols-12 gap-8 pt-6 pb-20 overflow-hidden">
-            {(zoomMode === "both" || zoomMode === "video-only") && (
-              <div
-                className={`${
-                  zoomMode === "video-only" ? "md:col-span-12 max-w-3xl mx-auto" : "md:col-span-5"
-                } flex flex-col items-center justify-center h-full`}
-              >
-                <div className="w-full max-w-[460px] aspect-[9/13] rounded-3xl overflow-hidden shadow-2xl bg-black/60 border border-white/10 relative group">
-                  <img
-                    src={currentTrack.canvasImg || currentTrack.cover}
-                    alt={currentTrack.title}
-                    onError={handleImgError}
-                    className="w-full h-full object-cover transform scale-105 group-hover:scale-110 transition duration-1000"
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/20" />
-                  {isLoadingSong && (
-                    <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 px-4 py-2 rounded-full bg-black/60 backdrop-blur-xl border border-white/15 flex items-center gap-2 shadow-2xl animate-fadeIn">
-                      <span className="w-2.5 h-2.5 rounded-full bg-[#1ed760] animate-pulse"></span>
-                      <span className="text-white text-xs font-bold tracking-wide">Menyiapkan audio...</span>
-                    </div>
-                  )}
-                </div>
-              </div>
+          <div className="brnsic-cinema-stage">
+            {zoomMode !== "lyrics-only" && (
+              <figure className="brnsic-cinema-visual">
+                <img
+                  key={currentTrack.id}
+                  className="brnsic-cinema-cover"
+                  src={currentTrack.canvasImg || currentTrack.cover}
+                  alt={`Sampul ${currentTrack.album || currentTrack.title}`}
+                  onError={handleImgError}
+                />
+                {zoomMode === "video-only" && (
+                  <figcaption>
+                    {showYouTubeFallback ? (
+                      <button
+                        type="button"
+                        className="brnsic-cinema-source"
+                        onClick={() => {
+                          setIsZoomed(false);
+                          requestAnimationFrame(() => {
+                            document.querySelector("#brnsic-youtube-fallback")?.scrollIntoView({ block: "nearest" });
+                          });
+                        }}
+                      >
+                        Buka pemutar YouTube <span aria-hidden="true">↗</span>
+                      </button>
+                    ) : currentTrack.album || "Sampul lagu"}
+                  </figcaption>
+                )}
+              </figure>
             )}
 
-            {(zoomMode === "both" || zoomMode === "lyrics-only") && (
-              <div
-                className={`${
-                  zoomMode === "lyrics-only" ? "md:col-span-12 max-w-3xl mx-auto" : "md:col-span-7"
-                } flex flex-col h-full relative overflow-hidden`}
-              >
+            {zoomMode !== "video-only" && (
+              <section className="brnsic-cinema-lyric-pane" aria-label="Lirik lagu">
+                {currentTrack.lyrics.length > 0 && !currentTrack.lyricsSynced && (
+                  <p className="brnsic-cinema-lyric-status">Lirik tanpa sinkronisasi</p>
+                )}
                 <div
                   ref={zoomedLyricsScrollRef}
                   onWheel={handleUserScroll}
                   onTouchMove={handleUserScroll}
-                  className="flex-1 overflow-y-auto custom-scrollbar flex flex-col gap-8 px-8 py-16 text-left"
+                  className="brnsic-cinema-lyrics custom-scrollbar"
                 >
-                  {currentTrack.lyrics.length === 0 ? (
-                    <p className="text-sm text-white/75">Lirik belum tersedia.</p>
-                  ) : !currentTrack.lyricsSynced ? (
-                    <p className="text-sm text-white/75">Lirik tanpa sinkronisasi</p>
-                  ) : null}
-                  {currentTrack.lyrics.map((line, idx) => {
-                    const isActive = idx === activeLyricIdx;
+                  {currentTrack.lyrics.length === 0 && (
+                    <p className="brnsic-cinema-lyric-empty">Lirik belum tersedia untuk lagu ini.</p>
+                  )}
+                  {currentTrack.lyrics.map((line, index) => {
+                    const isActive = index === activeLyricIdx;
+                    const key = `${index}-${line.time}`;
+                    if (!currentTrack.lyricsSynced) {
+                      return <p key={key} className="brnsic-cinema-line">{line.text}</p>;
+                    }
                     return (
-                      <div
-                        key={idx}
+                      <button
+                        type="button"
+                        key={key}
                         ref={isActive ? zoomedActiveLyricRef : null}
+                        className="brnsic-cinema-line"
                         data-active-lyric={isActive ? "true" : undefined}
-                        onClick={currentTrack.lyricsSynced ? () => {
+                        aria-current={isActive ? "true" : undefined}
+                        onClick={() => {
                           handleSeekSeconds(line.time);
                           setUserIsScrollingLyrics(false);
-                        } : undefined}
-                        className={`select-none leading-relaxed text-2xl sm:text-4xl font-bold ${
-                          isActive
-                            ? "text-white font-black opacity-100 drop-shadow-[0_0_30px_rgba(255,255,255,0.9)]"
-                            : currentTrack.lyricsSynced ? "cursor-pointer text-white/55 hover:text-white" : "text-white/85"
-                        }`}
+                        }}
                       >
                         {line.text}
-                      </div>
+                      </button>
                     );
                   })}
                 </div>
-              </div>
+              </section>
             )}
           </div>
+
+          <footer className="brnsic-cinema-transport" aria-label="Kontrol pemutaran layar penuh">
+            <div className="brnsic-cinema-transport-buttons">
+              <button type="button" className="brnsic-cinema-icon" onClick={playPrevSong} aria-label="Lagu sebelumnya" title="Lagu sebelumnya">
+                <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M6 6h2v12H6zm3.5 6l8.5 6V6z" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className="brnsic-cinema-icon brnsic-cinema-play"
+                onClick={togglePlay}
+                aria-label={isLoadingSong ? "Batalkan pemuatan audio" : isPlaying ? "Jeda" : "Putar"}
+                title={isLoadingSong ? "Menyiapkan audio" : isPlaying ? "Jeda" : "Putar"}
+              >
+                {isLoadingSong ? (
+                  <span className="brnsic-cinema-spinner" aria-hidden="true" />
+                ) : (
+                  <svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="currentColor">
+                    <path d={isPlaying ? "M6 19h4V5H6v14zm8-14v14h4V5h-4z" : "M8 5v14l11-7z"} />
+                  </svg>
+                )}
+              </button>
+              <button type="button" className="brnsic-cinema-icon" onClick={() => playNextSong(true)} aria-label="Lagu berikutnya" title="Lagu berikutnya">
+                <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z" />
+                </svg>
+              </button>
+            </div>
+
+            <PlaybackTime clock={playbackClock}>
+              {(time) => {
+                const duration = getActiveDuration();
+                const position = Math.min(time, duration);
+                return (
+                  <div className="brnsic-cinema-timeline">
+                    <span>{position === 0 ? "0:00" : formatTime(position)}</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={duration}
+                      step={0.1}
+                      value={position}
+                      aria-label="Posisi lagu"
+                      aria-valuetext={`${Math.floor(position)} dari ${Math.floor(duration)} detik`}
+                      onChange={(event) => handleSeekSeconds(Number(event.currentTarget.value))}
+                      style={{ "--cinema-progress": `${(position / duration) * 100}%` } as React.CSSProperties}
+                    />
+                    <span>{formatTime(duration)}</span>
+                  </div>
+                );
+              }}
+            </PlaybackTime>
+            <span className="sr-only" role="status">{isLoadingSong ? "Menyiapkan audio" : ""}</span>
+          </footer>
         </div>
       )}
 
