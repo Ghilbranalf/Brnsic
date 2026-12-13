@@ -38,9 +38,12 @@ function createStarTexture() {
   return new CanvasTexture(canvas);
 }
 
-export default function CinemaConstellations({ audio, getPackagedTrackPosition }: {
+type BeatPosition = { trackId: string; position: number };
+
+export default function CinemaConstellations({ audio, getPackagedTrackPosition, getYoutubeBeatPosition }: {
   audio: HTMLAudioElement | null;
-  getPackagedTrackPosition: (seconds: number) => { trackId: string; position: number } | null;
+  getPackagedTrackPosition: (seconds: number) => BeatPosition | null;
+  getYoutubeBeatPosition: () => BeatPosition | null;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -94,6 +97,8 @@ export default function CinemaConstellations({ audio, getPackagedTrackPosition }
     };
     const disconnectBeat = () => beat?.disconnect();
     function readBeat(time: number) {
+      const youtube = getYoutubeBeatPosition();
+      if (youtube) return readPackagedBeat(youtube.trackId, youtube.position);
       if (beat) return beat.read(time);
       if (!audio || audio.paused || audio.seeking || audio.muted || audio.volume === 0 ||
           audio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) return 0;
@@ -176,7 +181,7 @@ export default function CinemaConstellations({ audio, getPackagedTrackPosition }
       renderer.forceContextLoss();
       canvas.remove();
     };
-  }, [audio, getPackagedTrackPosition]);
+  }, [audio, getPackagedTrackPosition, getYoutubeBeatPosition]);
 
   return <div ref={containerRef} className="brnsic-cinema-constellations" aria-hidden="true" />;
 }

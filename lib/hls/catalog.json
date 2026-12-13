@@ -80,6 +80,7 @@
     "title": "Ethernight Club",
     "artist": "Kevin MacLeod",
     "album": "Now That's Now!",
+    "youtubeBeat": { "id": "FmtW9d3R2Hc", "offsetSeconds": 0 },
     "source": "https://incompetech.com/music/royalty-free/index.html?isrc=USUAN2100002",
     "url": "/audio/hls/v1/ethernight-club.mp4",
     "duration": 305.734226,

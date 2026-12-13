@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useRef, useMemo, useSyncExternalStore, useCallback } from "react";
 import dynamic from "next/dynamic";
 import { createPlaybackClock, PlaybackTime } from "@/lib/playback-clock";
-import { audioTracks, getPackagedAudio, searchPackagedAudio } from "@/lib/hls/library";
+import { audioTracks, getPackagedAudio, getYoutubeBeatTrack, searchPackagedAudio } from "@/lib/hls/library";
 import { hlsQueueUrl, locateAudioTrack, planAudioQueue } from "@/lib/hls/queue";
 import type { SafeUser } from "@/lib/auth";
 import {
@@ -2130,6 +2130,23 @@ export default function BrnsicMusicPage() {
     if (!playback) return null;
     const { index, position } = locateAudioTrack(playback.entries, seconds);
     return { trackId: playback.entries[index].track.id, position };
+  }, []);
+  const getYoutubeBeatPosition = useCallback(() => {
+    if (playbackModeRef.current !== "youtube" || !isPlayingRef.current || isMutedRef.current) return null;
+    const videoId = activeVideoIdRef.current;
+    const track = videoId ? getYoutubeBeatTrack(videoId) : undefined;
+    const player = ytPlayerRef.current;
+    if (!track?.youtubeBeat || !player) return null;
+
+    try {
+      if (player.getPlayerState() !== 1 || player.isMuted?.() || player.getVideoData?.()?.video_id !== videoId) return null;
+      const duration = player.getDuration();
+      const offset = track.youtubeBeat.offsetSeconds;
+      if (duration <= 0 || Math.abs(duration - track.duration - offset) > 1) return null;
+      return { trackId: track.id, position: player.getCurrentTime() - offset };
+    } catch {
+      return null;
+    }
   }, []);
   const hlsFailedRef = useRef(false);
   const pendingFadeInRef = useRef<boolean>(false);
@@ -5463,6 +5480,12 @@ export default function BrnsicMusicPage() {
         localStorage.setItem("brnsic_cached_track", JSON.stringify(updatedTrack));
         localStorage.setItem("brnsic_has_user_played", "true");
       } catch (e) {}
+      if (song.id === `youtube-beat-${vid}` && getYoutubeBeatTrack(vid)) {
+        activeVideoIdRef.current = vid;
+        fallbackToYouTube(vid);
+        return;
+      }
+
       const isNative = typeof window !== "undefined" && Boolean((window as any).BrnsicNative?.playAudio);
 
       // 1. Android Native Service MediaSession + Dynamic Island Sync
@@ -11476,7 +11499,11 @@ export default function BrnsicMusicPage() {
               alt=""
               onError={handleImgError}
             />
-            <CinemaConstellations audio={nativeAudioRef.current} getPackagedTrackPosition={getPackagedTrackPosition} />
+            <CinemaConstellations
+              audio={nativeAudioRef.current}
+              getPackagedTrackPosition={getPackagedTrackPosition}
+              getYoutubeBeatPosition={getYoutubeBeatPosition}
+            />
           </div>
 
           <header className="brnsic-cinema-header">
