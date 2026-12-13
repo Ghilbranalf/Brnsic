@@ -567,7 +567,7 @@ main section {
   width: 100%;
   min-width: 0;
   padding: 0.5rem 0.8rem;
-  border-radius: 0.5rem;
+  border-radius: 1.25rem;
   color: #e0e2e1;
   font-size: clamp(1.2rem, 3.15vw, 2.5rem);
   font-weight: 720;
@@ -583,28 +583,59 @@ main section {
 }
 
 button.brnsic-cinema-line {
+  isolation: isolate;
   color: #b2b8b4;
+  transition: color 180ms ease-out;
 }
 
 button.brnsic-cinema-line:hover {
-  background: #ffffff0a;
   color: #fff;
 }
 
 .brnsic-cinema-line[aria-current="true"] {
   color: #fff;
-  background: #ffffff0f;
 }
 
-.brnsic-cinema-line[aria-current="true"]::before {
+button.brnsic-cinema-line::before,
+button.brnsic-cinema-line::after {
   content: "";
   position: absolute;
-  top: 0.65rem;
-  bottom: 0.65rem;
-  left: 0;
-  width: 3px;
-  border-radius: 2px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 230ms ease-out;
+}
+
+button.brnsic-cinema-line::before {
+  z-index: -1;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(95deg, #ffffff14, #ffffff08 50%, transparent 94%);
+  background: linear-gradient(95deg, color-mix(in srgb, var(--cinema-accent) 13%, transparent), #ffffff08 50%, transparent 94%);
+  transform: scaleX(0.97);
+  transform-origin: left center;
+  transition: opacity 230ms ease-out, transform 300ms ease-out;
+}
+
+button.brnsic-cinema-line::after {
+  top: calc(0.5rem + 0.32em);
+  left: 0.3rem;
+  width: 0.15rem;
+  height: 0.64em;
+  border-radius: 999px;
   background: var(--cinema-accent);
+}
+
+button.brnsic-cinema-line:hover::before {
+  opacity: 0.45;
+}
+
+button.brnsic-cinema-line[aria-current="true"]::before {
+  opacity: 1;
+  transform: scaleX(1);
+}
+
+button.brnsic-cinema-line[aria-current="true"]::after {
+  opacity: 1;
 }
 
 .brnsic-cinema-lyric-empty {
@@ -769,7 +800,10 @@ button.brnsic-cinema-line:hover {
 
 @media (prefers-reduced-motion: reduce) {
   .brnsic-cinema *,
-  .brnsic-cinema *::before {
+  .brnsic-cinema *::before,
+  button.brnsic-cinema-line,
+  button.brnsic-cinema-line::before,
+  button.brnsic-cinema-line::after {
     animation: none;
     transition: none;
   }

@@ -14,7 +14,7 @@ import {
   Vector3,
   WebGLRenderer,
 } from "three";
-import { createCinemaBeat } from "@/lib/cinema-beat";
+import { createCinemaBeat, readPackagedBeat } from "@/lib/cinema-beat";
 
 const constellations = [
   [[0.035, 0.26], [0.072, 0.18], [0.147, 0.20], [0.19, 0.13], [0.255, 0.16]],
@@ -38,7 +38,10 @@ function createStarTexture() {
   return new CanvasTexture(canvas);
 }
 
-export default function CinemaConstellations({ audio }: { audio: HTMLAudioElement | null }) {
+export default function CinemaConstellations({ audio, getPackagedTrackPosition }: {
+  audio: HTMLAudioElement | null;
+  getPackagedTrackPosition: (seconds: number) => { trackId: string; position: number } | null;
+}) {
   const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -90,6 +93,13 @@ export default function CinemaConstellations({ audio }: { audio: HTMLAudioElemen
       beat?.connect();
     };
     const disconnectBeat = () => beat?.disconnect();
+    function readBeat(time: number) {
+      if (beat) return beat.read(time);
+      if (!audio || audio.paused || audio.seeking || audio.muted || audio.volume === 0 ||
+          audio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) return 0;
+      const track = getPackagedTrackPosition(audio.currentTime);
+      return track ? readPackagedBeat(track.trackId, track.position) : 0;
+    }
     let aspect = 1;
     let previousFrame = -Infinity;
     const draw = () => renderer.render(scene, camera);
@@ -108,7 +118,7 @@ export default function CinemaConstellations({ audio }: { audio: HTMLAudioElemen
     const animate = (time: number) => {
       if (time - previousFrame < 66) return;
       previousFrame = time;
-      const response = (beat?.read(time) ?? 0) * (cinema?.dataset.mode === "lyrics-only" ? 0.38 : 1);
+      const response = readBeat(time) * (cinema?.dataset.mode === "lyrics-only" ? 0.38 : 1);
       const scale = 1 + response * 0.008;
       sky.scale.set(aspect * scale, scale, 1);
       sky.position.x = Math.sin(time / 6800) * 0.018 * aspect;
@@ -166,7 +176,7 @@ export default function CinemaConstellations({ audio }: { audio: HTMLAudioElemen
       renderer.forceContextLoss();
       canvas.remove();
     };
-  }, [audio]);
+  }, [audio, getPackagedTrackPosition]);
 
   return <div ref={containerRef} className="brnsic-cinema-constellations" aria-hidden="true" />;
 }

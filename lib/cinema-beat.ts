@@ -1,3 +1,26 @@
+import beatTimes from "./hls/beat-times.json";
+
+const packagedBeats: Readonly<Record<string, readonly number[] | undefined>> = beatTimes;
+
+export function readPackagedBeat(trackId: string, seconds: number) {
+  const beats = packagedBeats[trackId];
+  if (!beats?.length || !Number.isFinite(seconds)) return 0;
+
+  const time = seconds * 1000;
+  let low = 0;
+  let high = beats.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (beats[middle] <= time) low = middle + 1;
+    else high = middle;
+  }
+
+  const elapsed = time - (beats[low - 1] ?? -Infinity);
+  if (elapsed >= 260) return 0;
+  const phase = elapsed < 70 ? elapsed / 70 : (260 - elapsed) / 190;
+  return phase * phase * (3 - 2 * phase);
+}
+
 type CapturableAudio = HTMLAudioElement & {
   captureStream?: () => MediaStream;
   mozCaptureStream?: () => MediaStream;

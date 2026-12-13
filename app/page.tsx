@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef, useMemo, useSyncExternalStore } from "react";
+import React, { useState, useEffect, useRef, useMemo, useSyncExternalStore, useCallback } from "react";
 import dynamic from "next/dynamic";
 import { createPlaybackClock, PlaybackTime } from "@/lib/playback-clock";
 import { audioTracks, getPackagedAudio, searchPackagedAudio } from "@/lib/hls/library";
@@ -2125,6 +2125,12 @@ export default function BrnsicMusicPage() {
     hls: boolean;
     resumePosition: number;
   }) | null>(null);
+  const getPackagedTrackPosition = useCallback((seconds: number) => {
+    const playback = packagedPlaybackRef.current;
+    if (!playback) return null;
+    const { index, position } = locateAudioTrack(playback.entries, seconds);
+    return { trackId: playback.entries[index].track.id, position };
+  }, []);
   const hlsFailedRef = useRef(false);
   const pendingFadeInRef = useRef<boolean>(false);
   const isAudioUnlockedRef = useRef<boolean>(false);
@@ -11470,7 +11476,7 @@ export default function BrnsicMusicPage() {
               alt=""
               onError={handleImgError}
             />
-            <CinemaConstellations audio={nativeAudioRef.current} />
+            <CinemaConstellations audio={nativeAudioRef.current} getPackagedTrackPosition={getPackagedTrackPosition} />
           </div>
 
           <header className="brnsic-cinema-header">
