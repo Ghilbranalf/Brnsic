@@ -302,12 +302,16 @@ main section {
   outline-offset: 2px;
 }
 
+.brnsic-cinema-host {
+  transform: none;
+}
+
 .brnsic-cinema {
   --cinema-edge: clamp(0.75rem, 3vw, 2.5rem);
   --cinema-accent: theme("colors.spotify.green");
   position: fixed;
   inset: 0;
-  z-index: 50;
+  z-index: 55;
   isolation: isolate;
   overflow: hidden;
   display: grid;
@@ -417,7 +421,8 @@ main section {
 
 .brnsic-cinema-modes {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   grid-column: 1 / -1;
   padding: 0.2rem;
   gap: 0.2rem;
@@ -505,29 +510,35 @@ main section {
   animation: brnsicCinemaCover 300ms ease-out both;
 }
 
-.brnsic-cinema[data-mode="video-only"] .brnsic-cinema-cover {
-  width: min(92%, 36rem, 54vh);
-  width: min(92%, 36rem, 54dvh, max(3.2rem, calc(100dvh - 16rem)));
+.brnsic-cinema[data-video="true"] .brnsic-cinema-stage {
+  overflow-y: auto;
 }
 
-.brnsic-cinema-visual figcaption {
-  margin-top: 0.9rem;
-  color: #d3d6d4;
-  font-size: 0.875rem;
-  text-align: center;
-  overflow-wrap: anywhere;
+.brnsic-cinema-video {
+  width: min(100%, 42rem, max(22.25rem, calc((100dvh - 12rem) * 16 / 9)));
+  margin: auto;
+  border-radius: 0.85rem;
+  background: #090909;
+  box-shadow: 0 1rem 2.5rem #0009;
+  overflow: hidden;
 }
 
-.brnsic-cinema-source {
-  min-height: 2.75rem;
-  padding: 0.45rem 0.85rem;
-  border-radius: 0.5rem;
-  text-decoration: underline;
-  text-underline-offset: 0.25em;
+.brnsic-cinema[data-mode="video-only"] .brnsic-cinema-video {
+  width: min(100%, 64rem, max(22.25rem, calc((100dvh - 12rem) * 16 / 9)));
 }
 
-.brnsic-cinema-source:hover {
-  background: #ffffff16;
+.brnsic-cinema-video-frame {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  min-height: 200px;
+}
+
+.brnsic-cinema-video-frame iframe {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 
 .brnsic-cinema-lyric-pane {
@@ -768,11 +779,6 @@ button.brnsic-cinema-line[aria-current="true"]::after {
     border-radius: 1.2rem;
   }
 
-  .brnsic-cinema[data-mode="video-only"] .brnsic-cinema-cover {
-    width: min(92%, 36rem, 67vh);
-    width: min(92%, 36rem, 67dvh, max(3.2rem, calc(100dvh - 15rem)));
-  }
-
   .brnsic-cinema-lyrics {
     gap: 0.75rem;
     padding-top: clamp(1.5rem, 8vh, 5.5rem);
@@ -795,6 +801,10 @@ button.brnsic-cinema-line[aria-current="true"]::after {
   .brnsic-cinema[data-mode="both"] .brnsic-cinema-stage {
     grid-template: minmax(0, 1fr) / minmax(4rem, 26%) minmax(0, 1fr);
     gap: 0.45rem;
+  }
+
+  .brnsic-cinema[data-mode="both"][data-video="true"] .brnsic-cinema-stage {
+    grid-template-columns: minmax(200px, 0.85fr) minmax(0, 1fr);
   }
 }
 
