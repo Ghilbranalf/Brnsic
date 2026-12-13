@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useRef, useMemo, useSyncExternalStore } from "react";
+import dynamic from "next/dynamic";
 import { createPlaybackClock, PlaybackTime } from "@/lib/playback-clock";
 import { audioTracks, getPackagedAudio, searchPackagedAudio } from "@/lib/hls/library";
 import { hlsQueueUrl, locateAudioTrack, planAudioQueue } from "@/lib/hls/queue";
@@ -20,6 +21,8 @@ import {
   SeasonalThemeInfo,
   getSeasonalTheme
 } from "@/lib/seasonal";
+
+const CinemaConstellations = dynamic(() => import("@/components/CinemaConstellations"), { ssr: false });
 
 // --- Types ---
 interface LyricLine {
@@ -11467,6 +11470,7 @@ export default function BrnsicMusicPage() {
               alt=""
               onError={handleImgError}
             />
+            <CinemaConstellations />
           </div>
 
           <header className="brnsic-cinema-header">

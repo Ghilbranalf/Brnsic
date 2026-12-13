@@ -330,22 +330,63 @@ main section {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  filter: blur(52px) grayscale(1);
-  opacity: 0.38;
+  filter: blur(54px) saturate(1.12);
+  opacity: 0.68;
   transform: scale(1.12);
+  animation: brnsicCinemaBackdrop 480ms ease-out;
 }
 
 .brnsic-cinema-backdrop::after {
   content: "";
   position: absolute;
   inset: 0;
+  z-index: 1;
   background:
-    radial-gradient(ellipse at 22% 30%, theme("colors.spotify.green / 20%"), transparent 60%),
-    linear-gradient(155deg, #0007, #000b 55%, #000 100%);
+    linear-gradient(180deg, #0008, transparent 30%, #0006 64%, #000 100%),
+    linear-gradient(90deg, #0003 0%, #0006 36%, #000b 61%, #000c 100%);
 }
 
 .brnsic-cinema[data-mode="lyrics-only"] .brnsic-cinema-backdrop img {
-  opacity: 0.22;
+  opacity: 0.36;
+}
+
+.brnsic-cinema[data-mode="video-only"] .brnsic-cinema-backdrop::after {
+  background: radial-gradient(ellipse at 50% 42%, #0003 0%, #0008 48%, #000 100%);
+}
+
+.brnsic-cinema-constellations {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  mask-image: linear-gradient(90deg, #000 30%, #0005 67%);
+}
+
+.brnsic-cinema-constellations canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.brnsic-cinema[data-mode="lyrics-only"] .brnsic-cinema-constellations {
+  opacity: 0.42;
+}
+
+.brnsic-cinema[data-mode="video-only"] .brnsic-cinema-constellations {
+  mask-image: none;
+}
+
+@keyframes brnsicCinemaBackdrop {
+  from { opacity: 0.15; }
+}
+
+@media (max-width: 699px) {
+  .brnsic-cinema[data-mode="both"] .brnsic-cinema-backdrop::after {
+    background: linear-gradient(180deg, #0008, #0004 22%, #000b 49%, #000 100%);
+  }
+
+  .brnsic-cinema[data-mode="both"] .brnsic-cinema-constellations {
+    mask-image: linear-gradient(180deg, #000 24%, #0003 50%);
+  }
 }
 
 .brnsic-cinema-header {
