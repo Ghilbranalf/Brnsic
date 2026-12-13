@@ -237,9 +237,13 @@ main section {
   align-items: center;
   gap: clamp(0.625rem, 2vw, 1.5rem);
   padding: clamp(1rem, 2.6vw, 1.75rem);
-  border: 1px solid #294535;
+  border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 1.125rem;
-  background: linear-gradient(125deg, #101411 15%, #163023 100%);
+  background: linear-gradient(125deg, #0d0d0d 15%, #1c1c1c 100%);
+}
+
+.brnsic-mix-play {
+  --brnsic-focus-color: #ffffff;
 }
 
 .brnsic-mix-art {
@@ -255,7 +259,7 @@ main section {
   height: 80%;
   border-radius: 0.7rem;
   border: 1px solid #ffffff2b;
-  background: #121712;
+  background: #141414;
   box-shadow: 0 0.375rem 1rem #0007;
 }
 
@@ -624,8 +628,7 @@ button.brnsic-cinema-line::before {
   z-index: -1;
   inset: 0;
   border-radius: inherit;
-  background: linear-gradient(95deg, #ffffff14, #ffffff08 50%, transparent 94%);
-  background: linear-gradient(95deg, color-mix(in srgb, var(--cinema-accent) 13%, transparent), #ffffff08 50%, transparent 94%);
+  background: linear-gradient(95deg, #ffffff22, #ffffff0a 50%, transparent 94%);
   transform: scaleX(0.97);
   transform-origin: left center;
   transition: opacity 230ms ease-out, transform 300ms ease-out;
@@ -637,7 +640,7 @@ button.brnsic-cinema-line::after {
   width: 0.15rem;
   height: 0.64em;
   border-radius: 999px;
-  background: var(--cinema-accent);
+  background: #ffffff;
 }
 
 button.brnsic-cinema-line:hover::before {
@@ -714,7 +717,7 @@ button.brnsic-cinema-line[aria-current="true"]::after {
   height: 2.75rem;
   cursor: pointer;
   border-radius: 0.5rem;
-  background: linear-gradient(to right, var(--cinema-accent) var(--cinema-progress), #ffffff4d var(--cinema-progress))
+  background: linear-gradient(to right, #ffffff var(--cinema-progress), #ffffff4d var(--cinema-progress))
     center / 100% 4px no-repeat;
 }
 

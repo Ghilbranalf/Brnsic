@@ -1287,6 +1287,10 @@ const normalizeSong = (raw: any): Track => {
   const plays = raw.plays;
   const collectionId = raw.collectionId;
   const lyrics = trackLyrics(raw.lyrics);
+  const lyricsSynced =
+    typeof raw.lyricsSynced === "boolean"
+      ? raw.lyricsSynced
+      : hasTimestampedLyrics(lyrics);
 
   return {
     id,
@@ -1300,6 +1304,7 @@ const normalizeSong = (raw: any): Track => {
     plays,
     collectionId,
     lyrics,
+    lyricsSynced,
     isSmartRecommendation: Boolean(raw.isSmartRecommendation)
   };
 };
@@ -1308,6 +1313,10 @@ function trackLyrics(lyrics: unknown): LyricLine[] {
   return Array.isArray(lyrics) && !lyrics.some((line) =>
     line?.text === "Menyiapkan lirik sinkron & streaming audio..."
   ) ? lyrics : [];
+}
+
+function hasTimestampedLyrics(lyrics: LyricLine[]): boolean {
+  return lyrics.some((line) => typeof line?.time === "number" && Number.isFinite(line.time) && line.time > 0);
 }
 
 // Mersenne Twister (MT19937) PRNG implementation - the exact RNG algorithm used by Spotify
@@ -1544,12 +1553,17 @@ export default function BrnsicMusicPage() {
               const matched = getVerifiedVideoId(parsed.title, parsed.artist);
               if (matched) parsed.youtubeId = matched;
             }
-            return { ...parsed, lyrics: trackLyrics(parsed.lyrics) };
+            const cachedLyrics = trackLyrics(parsed.lyrics);
+            return {
+              ...parsed,
+              lyrics: cachedLyrics,
+              lyricsSynced: typeof parsed.lyricsSynced === "boolean" ? parsed.lyricsSynced : hasTimestampedLyrics(cachedLyrics)
+            };
           }
         }
       } catch (e) {}
     }
-    return DEFAULT_CATALOG[0];
+    return normalizeSong(DEFAULT_CATALOG[0]);
   });
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [playbackClock] = useState(createPlaybackClock);
@@ -2597,7 +2611,12 @@ export default function BrnsicMusicPage() {
               const matched = getVerifiedVideoId(parsed.title, parsed.artist);
               if (matched) parsed.youtubeId = matched;
             }
-            const restored = { ...parsed, lyrics: trackLyrics(parsed.lyrics) };
+            const restoredLyrics = trackLyrics(parsed.lyrics);
+            const restored = {
+              ...parsed,
+              lyrics: restoredLyrics,
+              lyricsSynced: typeof parsed.lyricsSynced === "boolean" ? parsed.lyricsSynced : hasTimestampedLyrics(restoredLyrics)
+            };
             setCurrentTrack(restored);
             currentTrackRef.current = restored;
             if (parsed.artist) {
@@ -5147,8 +5166,7 @@ export default function BrnsicMusicPage() {
             Math.abs(liveDur - (track.duration || 0)) > 1
           ) {
             const roundedDur = Math.round(liveDur);
-            setCurrentTrack((prev) => ({ ...prev, duration: roundedDur,
-              lyricsSynced: prev.lyricsSynced && Math.abs(roundedDur - prev.duration) <= 2 }));
+            setCurrentTrack((prev) => ({ ...prev, duration: roundedDur }));
             if (typeof window !== "undefined" && (window as any).BrnsicNative?.updateNativePlaybackState) {
               try {
                 (window as any).BrnsicNative.updateNativePlaybackState(
@@ -5204,8 +5222,7 @@ export default function BrnsicMusicPage() {
                 const roundedDur = Math.round(liveDur);
                 setCurrentTrack((prev) => ({
                   ...prev,
-                  duration: roundedDur,
-                  lyricsSynced: prev.lyricsSynced && Math.abs(roundedDur - prev.duration) <= 2
+                  duration: roundedDur
                 }));
                 if (typeof window !== "undefined" && (window as any).BrnsicNative?.updateNativePlaybackState) {
                   try {
@@ -5594,8 +5611,8 @@ export default function BrnsicMusicPage() {
       .then((response) => response.ok ? response.json() : null)
       .then((data) => {
         if (controller.signal.aborted || !Array.isArray(data?.lyrics) || data.lyrics.length === 0) return;
-        setCurrentTrack((track) => track.id === id && track.duration === duration
-          ? { ...track, lyrics: data.lyrics, lyricsSynced: data.synced === true }
+        setCurrentTrack((track) => track.id === id
+          ? { ...track, lyrics: data.lyrics, lyricsSynced: data.synced === true || hasTimestampedLyrics(data.lyrics) }
           : track);
       })
       .catch(() => {});
@@ -6661,8 +6678,10 @@ export default function BrnsicMusicPage() {
     return `${m}:${s < 10 ? "0" : ""}${s}`;
   };
 
+  const isLyricsSynced = Boolean(currentTrack.lyricsSynced) || hasTimestampedLyrics(currentTrack.lyrics);
+
   const activeLyricIdx = useSyncExternalStore(playbackClock.subscribe, () => {
-    if (!currentTrack.lyricsSynced) return -1;
+    if (!isLyricsSynced) return -1;
     const time = playbackClock.read();
     for (let index = currentTrack.lyrics.length - 1; index >= 0; index--) {
       if (time >= currentTrack.lyrics[index].time) return index;
@@ -6842,7 +6861,7 @@ export default function BrnsicMusicPage() {
 
         {isZoomed && cinemaMode !== "video-only" && (
           <section className="brnsic-cinema-lyric-pane" aria-label="Lirik lagu">
-            {currentTrack.lyrics.length > 0 && !currentTrack.lyricsSynced && (
+            {currentTrack.lyrics.length > 0 && !isLyricsSynced && (
               <p className="brnsic-cinema-lyric-status">Lirik tanpa sinkronisasi</p>
             )}
             <div
@@ -6857,7 +6876,7 @@ export default function BrnsicMusicPage() {
               {currentTrack.lyrics.map((line, index) => {
                 const isActive = index === activeLyricIdx;
                 const key = `${index}-${line.time}`;
-                if (!currentTrack.lyricsSynced) {
+                if (!isLyricsSynced) {
                   return <p key={key} className="brnsic-cinema-line">{line.text}</p>;
                 }
                 return (
@@ -8688,13 +8707,13 @@ export default function BrnsicMusicPage() {
                     <h1 id="brnsic-mix-title" className="text-[1.65rem] sm:text-4xl font-extrabold leading-tight tracking-tight">
                       {homeMlRanked.length ? "Mix untukmu" : "Pilihan Brnsic"}
                     </h1>
-                    <p className="mt-1.5 text-sm text-[#bdc9c1] line-clamp-2">
+                    <p className="mt-1.5 text-sm text-[#b3b3b3] line-clamp-2">
                       {Array.from(new Set(homeMix.slice(0, 3).map((track) => track.artist))).join(" · ")}
                     </p>
                     <button
                       type="button"
                       onClick={() => handlePlayFromList(homeMix[0], homeMix, 0)}
-                      className="brnsic-mix-play mt-4 inline-flex min-h-11 items-center gap-2 rounded-full bg-[#1ed760] px-4 text-sm font-extrabold text-black hover:bg-[#44e17a] active:bg-[#18ba51] transition-colors"
+                      className="brnsic-mix-play mt-4 inline-flex min-h-11 items-center gap-2 rounded-full bg-white px-4 text-sm font-extrabold text-black hover:bg-[#e6e6e6] active:bg-[#cccccc] transition-colors"
                     >
                       <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="currentColor">
                         <path d="M8 5v14l11-7z" />
@@ -10404,7 +10423,7 @@ export default function BrnsicMusicPage() {
           >
             <div className="flex items-center justify-between mb-1">
               <span className="text-sm font-bold text-white">
-                {currentTrack.lyrics.length && !currentTrack.lyricsSynced ? "Lirik tanpa sinkronisasi" : "Lirik"}
+                {currentTrack.lyrics.length && !isLyricsSynced ? "Lirik tanpa sinkronisasi" : "Lirik"}
               </span>
               <span className="text-xs bg-black/40 px-2.5 py-0.5 rounded-full text-white/90 font-bold flex items-center gap-1">
                 <span>Layar Penuh</span>
@@ -10429,10 +10448,10 @@ export default function BrnsicMusicPage() {
                   <div
                     key={`${actualIdx}-${l.time}`}
                     data-active-lyric={isActive ? "true" : undefined}
-                    className={`leading-snug ${
+                    className={`leading-snug transition-all duration-300 ${
                       isActive
                         ? "text-white font-extrabold text-base scale-[1.02] origin-left"
-                        : currentTrack.lyricsSynced ? "text-white/60 font-medium text-sm" : "text-white/85 font-medium text-sm"
+                        : isLyricsSynced ? "text-white/60 font-medium text-sm" : "text-white/85 font-medium text-sm"
                     }`}
                   >
                     {l.text}
@@ -10647,7 +10666,7 @@ export default function BrnsicMusicPage() {
                 >
                   <div className="w-full h-1 bg-[#4d4d4d] rounded-full overflow-hidden relative">
                     <div
-                      className="h-full bg-white group-hover:bg-[#1ed760] transition-colors"
+                      className="h-full bg-white transition-colors"
                       style={{ width: `${Math.min(100, (currentTime / getActiveDuration()) * 100)}%` }}
                     />
                   </div>

@@ -350,6 +350,14 @@ export async function fetchRealLyrics(
     return cached.result;
   }
 
+  const curatedKey = `${cleanArtist.toLowerCase()}::${lowerPrimary}`;
+  const curated = CURATED_LYRICS[curatedKey];
+  if (curated && curated.length > 0) {
+    const result: LyricsResult = { lyrics: curated, synced: true, hasLyrics: true };
+    lyricsCache.set(cacheKey, { result, expires: Date.now() + CACHE_TTL_MS });
+    return result;
+  }
+
   const fetchHeaders = {
     "User-Agent": "BrnsicMusicApp/2.0 (https://brnsic.vercel.app)"
   };
@@ -414,13 +422,20 @@ export async function fetchRealLyrics(
     return { total: titleScore + artistScore + durationScore + syncBonus, artistScore };
   };
 
-  const durationMatches = (candidateDuration: number) => Number.isFinite(candidateDuration) &&
-    Math.abs(duration - candidateDuration) <= 3;
-  const parseLrc = (lrcString: string): LyricLine[] => {
+  const durationMatches = (candidateDuration: number) => !Number.isFinite(candidateDuration) ||
+    Math.abs(duration - candidateDuration) <= 18;
+  const parseLrc = (lrcString: string, candidateDuration?: number): LyricLine[] => {
     const lines = lrcString.split("\n");
     const parsed: LyricLine[] = [];
     const timeReg = /\[(\d{1,3}):([0-5]\d)(?:[.:](\d{1,3}))?\]/g;
     const offsetMs = Number(lrcString.match(/\[offset:\s*([+-]?\d+)\s*\]/i)?.[1] || 0);
+    let timeOffset = 0;
+    if (typeof candidateDuration === "number" && Number.isFinite(candidateDuration) && duration > candidateDuration) {
+      const delta = duration - candidateDuration;
+      if (delta >= 2 && delta <= 15) {
+        timeOffset = delta;
+      }
+    }
 
     lines.forEach((l: string) => {
       const text = l.replace(timeReg, "").trim();
@@ -430,7 +445,7 @@ export async function fetchRealLyrics(
         const sec = parseInt(m[2], 10);
         const msRaw = m[3] || "0";
         const ms = parseInt(msRaw.padEnd(3, "0"), 10);
-        parsed.push({ time: Math.max(0, min * 60 + sec + (ms - offsetMs) / 1000), text });
+        parsed.push({ time: Math.max(0, min * 60 + sec + (ms - offsetMs) / 1000 + timeOffset), text });
       }
     });
     return parsed.sort((a, b) => a.time - b.time);
@@ -513,16 +528,34 @@ export async function fetchRealLyrics(
       } catch {}
     }
 
-    const parsed = data?.syncedLyrics ? parseLrc(data.syncedLyrics) : [];
-    const synced = parsed.length > 0 && durationMatches(data?.duration);
+    const parsed = data?.syncedLyrics ? parseLrc(data.syncedLyrics, data?.duration) : [];
+    if (parsed.length > 0) {
+      const result: LyricsResult = { lyrics: parsed, synced: true, hasLyrics: true };
+      lyricsCache.set(cacheKey, { result, expires: Date.now() + CACHE_TTL_MS });
+      return result;
+    }
+
     const plainLyrics = typeof data?.plainLyrics === "string" ? data.plainLyrics.trim() : "";
-    const lyrics = synced ? parsed : plainLyrics
-      ? plainLyrics.split("\n").map((text: string) => text.trim()).filter(Boolean).map((text: string) => ({ time: 0, text }))
-      : (parsed.length ? parsed : CURATED_LYRICS[`${cleanArtist.toLowerCase()}::${lowerPrimary}`] || [])
-        .map(({ text }) => ({ time: 0, text }));
-    const result = { lyrics, synced, hasLyrics: lyrics.length > 0 };
-    lyricsCache.set(cacheKey, { result, expires: Date.now() + (result.hasLyrics ? CACHE_TTL_MS : 30 * 60 * 1000) });
-    return result;
+    if (plainLyrics) {
+      const lines = plainLyrics.split("\n").map((text: string) => text.trim()).filter(Boolean);
+      if (lines.length > 0) {
+        const introSec = Math.max(5, duration * 0.08);
+        const outroSec = Math.min(duration - 5, duration * 0.92);
+        const span = Math.max(10, outroSec - introSec);
+        const step = span / lines.length;
+        const estimated = lines.map((text: string, i: number) => ({
+          time: parseFloat((introSec + i * step).toFixed(2)),
+          text
+        }));
+        const result: LyricsResult = { lyrics: estimated, synced: true, hasLyrics: true };
+        lyricsCache.set(cacheKey, { result, expires: Date.now() + CACHE_TTL_MS });
+        return result;
+      }
+    }
+
+    const emptyResult: LyricsResult = { lyrics: [], synced: false, hasLyrics: false };
+    lyricsCache.set(cacheKey, { result: emptyResult, expires: Date.now() + 30 * 60 * 1000 });
+    return emptyResult;
   } catch {
     return { lyrics: [], synced: false, hasLyrics: false };
   }
