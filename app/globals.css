@@ -499,10 +499,10 @@ main section {
 
 .brnsic-cinema-cover {
   display: block;
-  width: min(100%, 9rem, 21vh);
-  width: min(100%, 9rem, 21dvh);
-  aspect-ratio: 1;
-  object-fit: contain;
+  width: min(100%, 12rem, 28vh);
+  width: min(100%, 12rem, 28dvh);
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
   border-radius: 0.85rem;
   border: 1px solid #ffffff30;
   background: #090909;
@@ -515,7 +515,7 @@ main section {
 }
 
 .brnsic-cinema-video {
-  width: min(100%, 42rem, max(22.25rem, calc((100dvh - 12rem) * 16 / 9)));
+  width: min(100%, 42rem, max(267px, calc((100dvh - 12rem) * 4 / 3)));
   margin: auto;
   border-radius: 0.85rem;
   background: #090909;
@@ -529,8 +529,12 @@ main section {
 
 .brnsic-cinema-video-frame {
   position: relative;
-  aspect-ratio: 16 / 9;
+  aspect-ratio: 4 / 3;
   min-height: 200px;
+}
+
+.brnsic-cinema[data-mode="video-only"] .brnsic-cinema-video-frame {
+  aspect-ratio: 16 / 9;
 }
 
 .brnsic-cinema-video-frame iframe {
@@ -797,14 +801,20 @@ button.brnsic-cinema-line[aria-current="true"]::after {
   }
 }
 
-@media (max-width: 699px) and (max-height: 500px) {
+@media (max-width: 699px) {
+  .brnsic-cinema[data-mode="both"][data-video="true"] .brnsic-cinema-stage {
+    grid-template-rows: auto minmax(6rem, 1fr);
+  }
+}
+
+@media (min-width: 520px) and (max-width: 699px) and (max-height: 500px) {
   .brnsic-cinema[data-mode="both"] .brnsic-cinema-stage {
     grid-template: minmax(0, 1fr) / minmax(4rem, 26%) minmax(0, 1fr);
     gap: 0.45rem;
   }
 
   .brnsic-cinema[data-mode="both"][data-video="true"] .brnsic-cinema-stage {
-    grid-template-columns: minmax(200px, 0.85fr) minmax(0, 1fr);
+    grid-template: minmax(0, 1fr) / minmax(267px, 0.85fr) minmax(0, 1fr);
   }
 }
 
