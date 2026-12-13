@@ -14,6 +14,7 @@ import {
   Vector3,
   WebGLRenderer,
 } from "three";
+import { createCinemaBeat } from "@/lib/cinema-beat";
 
 const constellations = [
   [[0.035, 0.26], [0.072, 0.18], [0.147, 0.20], [0.19, 0.13], [0.255, 0.16]],
@@ -37,7 +38,7 @@ function createStarTexture() {
   return new CanvasTexture(canvas);
 }
 
-export default function CinemaConstellations() {
+export default function CinemaConstellations({ audio }: { audio: HTMLAudioElement | null }) {
   const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -81,6 +82,14 @@ export default function CinemaConstellations() {
     sky.add(new LineSegments(lines, lineMaterial), new Points(stars, starMaterial), new Points(dust, dustMaterial));
 
     const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const cinema = container.closest<HTMLElement>(".brnsic-cinema");
+    let beat: ReturnType<typeof createCinemaBeat> = null;
+    const connectBeat = () => {
+      if (!audio || motion.matches || document.hidden) return;
+      beat ??= createCinemaBeat(audio);
+      beat?.connect();
+    };
+    const disconnectBeat = () => beat?.disconnect();
     let aspect = 1;
     let previousFrame = -Infinity;
     const draw = () => renderer.render(scene, camera);
@@ -99,16 +108,30 @@ export default function CinemaConstellations() {
     const animate = (time: number) => {
       if (time - previousFrame < 66) return;
       previousFrame = time;
+      const response = (beat?.read(time) ?? 0) * (cinema?.dataset.mode === "lyrics-only" ? 0.38 : 1);
+      const scale = 1 + response * 0.008;
+      sky.scale.set(aspect * scale, scale, 1);
       sky.position.x = Math.sin(time / 6800) * 0.018 * aspect;
       sky.position.y = Math.cos(time / 8200) * 0.012;
-      starMaterial.opacity = 0.77 + Math.sin(time / 3100) * 0.09;
+      starMaterial.opacity = 0.77 + Math.sin(time / 3100) * 0.045 + response * 0.16;
+      starMaterial.size = 8 + response * 0.65;
+      lineMaterial.opacity = 0.33 + response * 0.07;
       draw();
     };
     const updateMotion = () => {
-      renderer.setAnimationLoop(!motion.matches && !document.hidden ? animate : null);
+      const animateSky = !motion.matches && !document.hidden;
+      renderer.setAnimationLoop(animateSky ? animate : null);
+      if (animateSky) connectBeat();
+      else {
+        beat?.dispose();
+        beat = null;
+      }
       if (motion.matches) {
         sky.position.set(0, 0, 0);
+        sky.scale.set(aspect, 1, 1);
         starMaterial.opacity = 0.82;
+        starMaterial.size = 8;
+        lineMaterial.opacity = 0.33;
         draw();
       }
     };
@@ -118,19 +141,32 @@ export default function CinemaConstellations() {
     window.addEventListener("resize", resize);
     motion.addEventListener("change", updateMotion);
     document.addEventListener("visibilitychange", updateMotion);
+    audio?.addEventListener("playing", connectBeat);
+    audio?.addEventListener("pause", disconnectBeat);
+    audio?.addEventListener("emptied", disconnectBeat);
+    audio?.addEventListener("ended", disconnectBeat);
+    cinema?.addEventListener("pointerdown", connectBeat);
+    cinema?.addEventListener("keydown", connectBeat);
 
     return () => {
       window.removeEventListener("resize", resize);
       motion.removeEventListener("change", updateMotion);
       document.removeEventListener("visibilitychange", updateMotion);
+      audio?.removeEventListener("playing", connectBeat);
+      audio?.removeEventListener("pause", disconnectBeat);
+      audio?.removeEventListener("emptied", disconnectBeat);
+      audio?.removeEventListener("ended", disconnectBeat);
+      cinema?.removeEventListener("pointerdown", connectBeat);
+      cinema?.removeEventListener("keydown", connectBeat);
       renderer.setAnimationLoop(null);
+      beat?.dispose();
       [lines, stars, dust, lineMaterial, starMaterial, dustMaterial].forEach((resource) => resource.dispose());
       starTexture?.dispose();
       renderer.dispose();
       renderer.forceContextLoss();
       canvas.remove();
     };
-  }, []);
+  }, [audio]);
 
   return <div ref={containerRef} className="brnsic-cinema-constellations" aria-hidden="true" />;
 }

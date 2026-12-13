@@ -11470,7 +11470,7 @@ export default function BrnsicMusicPage() {
               alt=""
               onError={handleImgError}
             />
-            <CinemaConstellations />
+            <CinemaConstellations audio={nativeAudioRef.current} />
           </div>
 
           <header className="brnsic-cinema-header">
