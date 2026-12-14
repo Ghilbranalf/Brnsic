@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getAuthUser, toSafeUser } from "@/lib/auth";
 import { dbUpdateUser, dbMergeGuestActivityToUser } from "@/lib/db";
+import { PHOTO_DATA_PREFIX } from "@/lib/profile-photo";
 
 export const dynamic = "force-dynamic";
 
@@ -42,6 +43,14 @@ export async function POST(req: Request) {
         }
         updates.playlists = Array.from(existingPlMap.values());
       }
+      const savedCovers = new Map((user.playlists || []).flatMap((playlist) =>
+        typeof playlist.cover === "string" && playlist.cover.startsWith(PHOTO_DATA_PREFIX)
+          ? [[playlist.id, playlist.cover] as const] : []
+      ));
+      updates.playlists = updates.playlists.map((playlist: any) => {
+        const cover = savedCovers.get(playlist?.id);
+        return cover ? { ...playlist, cover } : playlist;
+      });
     }
 
     // Merge taste weights if provided

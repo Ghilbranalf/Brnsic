@@ -311,6 +311,16 @@ export const supabaseCreateUser = async (user: User): Promise<boolean> => {
   }
 };
 
+export async function supabaseUpdatePlaylistCover(userId: string, id: string, cover: string): Promise<boolean> {
+  const filters = new URLSearchParams({ id: `eq.${id}`, user_id: `eq.${userId}`, select: "id" });
+  const response = await fetch(`${SUPABASE_URL}/rest/v1/user_playlists?${filters}`, {
+    method: "PATCH",
+    headers: getHeaders({ Prefer: "return=representation" }),
+    body: JSON.stringify({ cover })
+  });
+  return response.ok && (await response.json()).length === 1;
+}
+
 // 4. Update user in Supabase
 export const supabaseUpdateUser = async (id: string, updates: Partial<User>): Promise<boolean> => {
   if (!isSupabaseConfigured()) return false;
@@ -322,11 +332,12 @@ export const supabaseUpdateUser = async (id: string, updates: Partial<User>): Pr
     if (updates.selectedGenres) dbUpdates.selected_genres = updates.selectedGenres;
     if (updates.selectedArtists) dbUpdates.selected_artists = updates.selectedArtists;
 
-    await fetch(`${SUPABASE_URL}/rest/v1/users?id=eq.${encodeURIComponent(id)}`, {
+    const response = await fetch(`${SUPABASE_URL}/rest/v1/users?id=eq.${encodeURIComponent(id)}`, {
       method: "PATCH",
       headers: getHeaders({ Prefer: "return=minimal" }),
       body: JSON.stringify(dbUpdates)
     });
+    if (!response.ok) return false;
 
     // Update taste if included
     if (updates.taste) {

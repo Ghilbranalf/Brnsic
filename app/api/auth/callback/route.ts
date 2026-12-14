@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { dbFindUserByEmail, dbCreateUser, dbUpdateUser } from "@/lib/db";
 import { createSessionToken, toSafeUser } from "@/lib/auth";
+import { PHOTO_DATA_PREFIX } from "@/lib/profile-photo";
 
 export const dynamic = "force-dynamic";
 
@@ -37,7 +38,8 @@ export async function GET(req: NextRequest) {
               user = (await dbUpdateUser(user.id, { avatar, name })) || user;
             }
           } else {
-            user = (await dbUpdateUser(user.id, { avatar, name })) || user;
+            const updates = user.avatar?.startsWith(PHOTO_DATA_PREFIX) ? { name } : { avatar, name };
+            user = (await dbUpdateUser(user.id, updates)) || user;
           }
 
           const sessionToken = createSessionToken(user.id, user.email);
@@ -98,7 +100,8 @@ export async function POST(req: NextRequest) {
         user = (await dbUpdateUser(user.id, { avatar, name })) || user;
       }
     } else {
-      user = (await dbUpdateUser(user.id, { avatar, name })) || user;
+      const updates = user.avatar?.startsWith(PHOTO_DATA_PREFIX) ? { name } : { avatar, name };
+      user = (await dbUpdateUser(user.id, updates)) || user;
     }
 
     const sessionToken = createSessionToken(user.id, user.email);

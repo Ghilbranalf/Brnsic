@@ -6,6 +6,7 @@ import { createPlaybackClock, PlaybackTime } from "@/lib/playback-clock";
 import { audioTracks, getPackagedAudio, getYoutubeBeatTrack, searchPackagedAudio } from "@/lib/hls/library";
 import { hlsQueueUrl, locateAudioTrack, planAudioQueue } from "@/lib/hls/queue";
 import type { SafeUser } from "@/lib/auth";
+import PhotoUploadButton from "@/components/PhotoUploadButton";
 import {
   buildUserTasteVector,
   buildTasteVectorFromHistory,
@@ -812,6 +813,15 @@ const BrnsicLoader: React.FC<{ size?: "sm" | "md" | "lg"; text?: string; classNa
   );
 };
 
+function ProfileAvatar({ user }: { user: SafeUser | null }) {
+  const [failed, setFailed] = useState<string | null>(null);
+  const avatar = user?.avatar;
+  if (avatar && avatar !== failed && !avatar.includes("/identicon/")) {
+    return <img src={avatar} alt="" className="h-full w-full object-cover" onError={() => setFailed(avatar)} />;
+  }
+  return <span aria-hidden="true" className="font-black">{(user?.name?.[0] || user?.email?.[0] || "G").toUpperCase()}</span>;
+}
+
 // Helper: Taste Profiler Archetype Derivation
 const derivePersona = (artistWeights: Record<string, number>, genres?: string[]): string => {
   if (genres && genres.length > 0) {
@@ -1595,6 +1605,8 @@ export default function BrnsicMusicPage() {
 
   // 6. User Custom Playlists
   const [userPlaylists, setUserPlaylists] = useState<UserPlaylist[]>([]);
+  const playlistWritesRef = useRef<Promise<void>>(Promise.resolve());
+  const uploadedPlaylistCoversRef = useRef(new Map<string, string>());
   const [activeCustomPlaylist, setActiveCustomPlaylist] = useState<UserPlaylist | null>(null);
   const [isCreatePlaylistModalOpen, setIsCreatePlaylistModalOpen] = useState<boolean>(false);
   const [isProfileModalOpen, setIsProfileModalOpen] = useState<boolean>(false);
@@ -3887,18 +3899,77 @@ export default function BrnsicMusicPage() {
       localStorage.setItem("brnsic_user_playlists", JSON.stringify(playlists));
     } catch (e) {}
     if (currentUser) {
+      const userId = currentUser.id;
       const token = typeof window !== "undefined" ? localStorage.getItem("brnsic_auth_token") : null;
       const headers: Record<string, string> = { "Content-Type": "application/json" };
       if (token) {
         headers["Authorization"] = `Bearer ${token}`;
       }
-      fetch("/api/user/sync", {
-        method: "POST",
-        headers,
-        credentials: "include",
-        body: JSON.stringify({ playlists, replacePlaylists: true })
+      playlistWritesRef.current = playlistWritesRef.current.then(async () => {
+        const syncedPlaylists = playlists.map((playlist) => {
+          const cover = uploadedPlaylistCoversRef.current.get(`${userId}/${playlist.id}`);
+          return cover ? { ...playlist, cover } : playlist;
+        });
+        await fetch("/api/user/sync", {
+          method: "POST",
+          headers,
+          credentials: "include",
+          body: JSON.stringify({ playlists: syncedPlaylists, replacePlaylists: true })
+        });
       }).catch(() => {});
     }
+  };
+
+  const uploadPhoto = async (photo: Blob, playlistId?: string) => {
+    if (!currentUser) throw new Error("Masuk kembali untuk menyimpan foto.");
+    const userId = currentUser.id;
+    const headers: Record<string, string> = { "Content-Type": "image/jpeg", "X-Brnsic-User": userId };
+    try {
+      const token = localStorage.getItem("brnsic_auth_token");
+      if (token) headers.Authorization = `Bearer ${token}`;
+    } catch {}
+
+    const save = async () => {
+      const path = playlistId ? `/api/playlist/cover?id=${encodeURIComponent(playlistId)}` : "/api/user/avatar";
+      const response = await fetch(path, { method: "PUT", headers, credentials: "include", body: photo })
+        .catch(() => { throw new Error("Gagal menghubungi server. Coba lagi."); });
+      const data = await response.json().catch(() => null);
+      const image = playlistId ? data?.cover : data?.avatar;
+      if (!response.ok || data?.userId !== userId || typeof image !== "string") {
+        throw new Error(data?.error || "Foto gagal disimpan. Coba lagi.");
+      }
+
+      if (playlistId) {
+        uploadedPlaylistCoversRef.current.set(`${userId}/${playlistId}`, image);
+        const update = (playlists: UserPlaylist[]) => playlists.map((playlist) =>
+          playlist.id === playlistId ? { ...playlist, cover: image } : playlist
+        );
+        setUserPlaylists(update);
+        setActiveCustomPlaylist((playlist) => playlist?.id === playlistId ? { ...playlist, cover: image } : playlist);
+        try {
+          const cached = JSON.parse(localStorage.getItem("brnsic_user_profile") || "null");
+          const playlists = JSON.parse(localStorage.getItem("brnsic_user_playlists") || "[]");
+          if (cached?.id === userId && Array.isArray(playlists)) {
+            localStorage.setItem("brnsic_user_playlists", JSON.stringify(update(playlists)));
+          }
+        } catch {}
+        showToast("Sampul playlist diperbarui.");
+      } else {
+        setCurrentUser((user) => user?.id === userId ? { ...user, avatar: image } : user);
+        try {
+          const cached = JSON.parse(localStorage.getItem("brnsic_user_profile") || "null");
+          if (cached?.id === userId) {
+            localStorage.setItem("brnsic_user_profile", JSON.stringify({ ...cached, avatar: image }));
+          }
+        } catch {}
+        showToast("Foto profil diperbarui.");
+      }
+    };
+
+    if (!playlistId) return save();
+    const pending = playlistWritesRef.current.then(save);
+    playlistWritesRef.current = pending.catch(() => {});
+    return pending;
   };
 
   // Google Auth Handler (Supports Native Supabase Google OAuth SSO + Email Fallback)
@@ -7282,9 +7353,7 @@ export default function BrnsicMusicPage() {
                 className="w-9 h-9 rounded-full bg-[#1ed760] text-black hover:bg-[#1fdf64] flex items-center justify-center transition active:scale-95 shadow cursor-pointer flex-shrink-0 overflow-hidden"
                 title={`Profil: ${currentUser.name}`}
               >
-                <span className="text-black font-bold text-base select-none leading-none inline-flex items-center justify-center text-center -translate-y-[0.5px]">
-                  {(currentUser.name?.[0] || currentUser.email?.[0] || "G").toUpperCase()}
-                </span>
+                <ProfileAvatar user={currentUser} />
               </button>
 
               {isProfileDropdownOpen && (
@@ -7500,9 +7569,7 @@ export default function BrnsicMusicPage() {
                     className="w-8 h-8 rounded-full bg-[#1ed760] text-black hover:bg-[#1fdf64] flex items-center justify-center transition active:scale-95 shadow cursor-pointer flex-shrink-0 overflow-hidden"
                     title={currentUser.name}
                   >
-                    <span className="text-black font-bold text-sm select-none leading-none inline-flex items-center justify-center text-center -translate-y-[0.5px]">
-                      {(currentUser.name?.[0] || currentUser.email?.[0] || "G").toUpperCase()}
-                    </span>
+                    <ProfileAvatar user={currentUser} />
                   </button>
                 ) : (
                   <button
@@ -7745,6 +7812,13 @@ export default function BrnsicMusicPage() {
                   <p className="text-sm text-white/80">
                     Dibuat oleh {activeCustomPlaylist.creator?.name || "Kamu"} • {activeCustomPlaylist.songs.length} lagu
                   </p>
+                  {currentUser && userPlaylists.some((playlist) => playlist.id === activeCustomPlaylist.id) && (
+                    <PhotoUploadButton
+                      key={activeCustomPlaylist.id}
+                      label={activeCustomPlaylist.cover ? "Ganti sampul playlist" : "Tambah sampul playlist"}
+                      onUpload={(photo) => uploadPhoto(photo, activeCustomPlaylist.id)}
+                    />
+                  )}
                 </div>
               </div>
 
@@ -11905,13 +11979,9 @@ export default function BrnsicMusicPage() {
             {/* Spotify Hero Header */}
             <div className="flex items-center gap-4 pt-1">
               <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-[#1ed760] text-black shadow-2xl flex items-center justify-center overflow-hidden flex-shrink-0 border-2 border-[#1ed760]/40">
-                {currentUser?.avatar && !currentUser.avatar.includes("identicon") ? (
-                  <img src={currentUser.avatar} alt="avatar" className="w-full h-full object-cover" />
-                ) : (
-                  <span className="text-2xl sm:text-3xl font-black text-black select-none">
-                    {(currentUser?.name?.[0] || currentUser?.email?.[0] || "G").toUpperCase()}
-                  </span>
-                )}
+                <div className="grid h-full w-full place-items-center text-2xl sm:text-3xl">
+                  <ProfileAvatar user={currentUser} />
+                </div>
               </div>
 
               <div className="min-w-0 flex-1">
@@ -11924,6 +11994,7 @@ export default function BrnsicMusicPage() {
                 <p className="text-xs text-[#b3b3b3] truncate mt-0.5 font-medium">
                   {currentUser?.email || "Masuk dengan Google untuk simpan & sinkronkan riwayat"}
                 </p>
+                {currentUser && <PhotoUploadButton label="Ganti foto profil" onUpload={uploadPhoto} />}
               </div>
             </div>
 

@@ -10,7 +10,7 @@ export async function GET(req: NextRequest) {
   // If user is already logged in on the browser, return instant seamless deep-link into APK!
   if (user) {
     const sessionToken = createSessionToken(user.id, user.email);
-    const safeUser = toSafeUser(user);
+    const safeUser = toSafeUser(user, { omitUploadedAvatar: true });
     const userJson = encodeURIComponent(JSON.stringify(safeUser));
     const deepLink = `brnsic://auth?login_success=true&token=${encodeURIComponent(sessionToken)}&user=${userJson}`;
 

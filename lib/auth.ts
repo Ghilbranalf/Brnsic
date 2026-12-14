@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import { User, UserActivity, dbFindUserById } from "./db";
+import { PHOTO_DATA_PREFIX } from "./profile-photo";
 
 const JWT_SECRET = process.env.JWT_SECRET || "brnsic-secret-salt-liquid-dark-2026-v2";
 
@@ -18,11 +19,11 @@ export interface SafeUser {
   history: UserActivity[];
 }
 
-export const toSafeUser = (user: User): SafeUser => ({
+export const toSafeUser = (user: User, { omitUploadedAvatar = false } = {}): SafeUser => ({
   id: user.id,
   email: user.email,
   name: user.name,
-  avatar: user.avatar,
+  avatar: omitUploadedAvatar && user.avatar?.startsWith(PHOTO_DATA_PREFIX) ? "" : user.avatar,
   createdAt: user.createdAt,
   onboardingCompleted: Boolean(user.onboardingCompleted),
   selectedGenres: user.selectedGenres || [],

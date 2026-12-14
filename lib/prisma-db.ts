@@ -233,6 +233,13 @@ export const prismaCreateUser = async (user: User): Promise<boolean> => {
   }
 };
 
+export async function prismaUpdatePlaylistCover(userId: string, id: string, cover: string): Promise<boolean> {
+  const prisma = await getPrisma();
+  if (!prisma) return false;
+  const { count } = await prisma.playlist.updateMany({ where: { id, userId }, data: { cover } });
+  return count === 1;
+}
+
 export const prismaUpdateUser = async (id: string, updates: Partial<User>): Promise<boolean> => {
   if (!isPrismaConfigured()) return false;
   try {

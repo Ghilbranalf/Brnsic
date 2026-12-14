@@ -6,6 +6,7 @@ import {
   prismaGetUserById,
   prismaCreateUser,
   prismaUpdateUser,
+  prismaUpdatePlaylistCover,
   prismaLogActivity,
   prismaMergeActivities,
   prismaGetPlaylistById
@@ -16,6 +17,7 @@ import {
   supabaseGetUserById,
   supabaseCreateUser,
   supabaseUpdateUser,
+  supabaseUpdatePlaylistCover,
   supabaseLogActivity,
   supabaseMergeActivities,
   supabaseGetPlaylistById
@@ -105,8 +107,10 @@ const saveDb = (db: DatabaseSchema) => {
   try {
     const filePath = getDbFilePath();
     fs.writeFileSync(filePath, JSON.stringify(db, null, 2), "utf-8");
+    return true;
   } catch (err) {
     // Graceful fallback to memory storage
+    return false;
   }
 };
 
@@ -214,11 +218,17 @@ export const dbCreateUser = async (
   return newUser;
 };
 
-export const dbUpdateUser = async (id: string, updates: Partial<User>): Promise<User | null> => {
+export const dbUpdateUser = async (
+  id: string,
+  updates: Partial<User>,
+  { requireCloudWrite = false } = {}
+): Promise<User | null> => {
   if (isPrismaConfigured()) {
-    await prismaUpdateUser(id, updates);
+    const saved = await prismaUpdateUser(id, updates);
+    if (requireCloudWrite && !saved) return null;
   } else if (isSupabaseConfigured()) {
-    await supabaseUpdateUser(id, updates);
+    const saved = await supabaseUpdateUser(id, updates);
+    if (requireCloudWrite && !saved) return null;
   }
 
   const db = loadDb();
@@ -251,9 +261,22 @@ export const dbUpdateUser = async (id: string, updates: Partial<User>): Promise<
   };
 
   db.users[targetKey] = updated;
-  saveDb(db);
+  const saved = saveDb(db);
+  if (!saved && requireCloudWrite && !isPrismaConfigured() && !isSupabaseConfigured()) return null;
   return updated;
 };
+
+export async function dbUpdatePlaylistCover(userId: string, id: string, cover: string): Promise<boolean> {
+  if (isPrismaConfigured()) return prismaUpdatePlaylistCover(userId, id, cover);
+  if (isSupabaseConfigured()) return supabaseUpdatePlaylistCover(userId, id, cover);
+
+  const db = loadDb();
+  const user = Object.values(db.users).find((entry) => entry.id === userId);
+  const playlist = user?.playlists?.find((entry) => entry.id === id);
+  if (!playlist) return false;
+  playlist.cover = cover;
+  return saveDb(db);
+}
 
 // Record and learn from user activity
 export const dbLogUserActivity = async (
