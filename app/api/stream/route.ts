@@ -14,8 +14,8 @@ interface CachedStreamInfo {
   expires: number;
 }
 
-const STREAM_CACHE_TTL_MS = 2.5 * 3600 * 1000;
-const MAX_RANGE_CHUNK_BYTES = 1572864; // 1.5 MB per Range chunk (fast mobile start + stays well under Vercel 4.5MB limit)
+const STREAM_CACHE_TTL_MS = 45 * 60 * 1000; // 45m: prevents stale/expired googlevideo URLs dropping mid-song
+const MAX_RANGE_CHUNK_BYTES = 2621440; // 2.5 MB per Range chunk (fewer mid-song chunk fetches, safely under Vercel 4.5MB limit)
 
 let ytdlInstance: Ytdl | null = null;
 function getYtdl(): Ytdl {
@@ -206,6 +206,9 @@ export async function GET(req: NextRequest) {
       if (m) {
         isPartial = true;
         start = m[1] ? parseInt(m[1], 10) : 0;
+        if (streamInfo.contentLength > 0 && start >= streamInfo.contentLength) {
+          start = Math.max(0, streamInfo.contentLength - 1);
+        }
         const requestedEnd = m[2] ? parseInt(m[2], 10) : NaN;
         if (!isNaN(requestedEnd)) {
           end = Math.min(requestedEnd, start + MAX_RANGE_CHUNK_BYTES - 1);
@@ -226,10 +229,18 @@ export async function GET(req: NextRequest) {
       upstreamHeaders["Range"] = `bytes=0-${MAX_RANGE_CHUNK_BYTES - 1}`;
     }
 
-    const upstreamRes = await fetch(streamInfo.url, {
-      headers: upstreamHeaders,
-      redirect: "follow"
-    });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 14000);
+    let upstreamRes: Response;
+    try {
+      upstreamRes = await fetch(streamInfo.url, {
+        headers: upstreamHeaders,
+        redirect: "follow",
+        signal: controller.signal
+      });
+    } finally {
+      clearTimeout(timer);
+    }
 
     return { upstreamRes, start, end, isPartial };
   };
@@ -237,8 +248,13 @@ export async function GET(req: NextRequest) {
   try {
     let { upstreamRes, start, end, isPartial } = await fetchUpstreamRange(info);
 
-    // If cached googlevideo URL expired (403/410), refresh extraction once and retry seamlessly
-    if (upstreamRes.status === 403 || upstreamRes.status === 410) {
+    // If cached googlevideo URL expired (403/410), range drifted across serverless instances (416), or transient 5xx, refresh once and retry seamlessly
+    if (
+      upstreamRes.status === 403 ||
+      upstreamRes.status === 410 ||
+      upstreamRes.status === 416 ||
+      upstreamRes.status >= 500
+    ) {
       await upstreamRes.body?.cancel?.().catch(() => {});
       const refreshed = await resolveStreamInfo(videoId, true);
       if (!refreshed) {

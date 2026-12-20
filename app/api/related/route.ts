@@ -59,10 +59,206 @@ interface RelatedTrack {
   album: string;
   duration: number;
   cover: string;
+  youtubeId?: string;
   collectionId?: number;
   genre?: string;
   reason: string;
-  tier: "same_artist" | "related_artist" | "genre_mood";
+  tier: "ytm_radio" | "same_artist" | "related_artist" | "genre_mood";
+}
+
+function upscaleYtmThumb(url?: string): string {
+  if (!url) return "";
+  if (url.includes("googleusercontent.com")) {
+    return url.replace(/=w\d+-h\d+[^&]*/i, "=w544-h544-l90-rj");
+  }
+  return url;
+}
+
+function parseDurationSec(durStr?: string): number {
+  if (!durStr) return 210;
+  const clean = durStr.trim().replace(/\./g, ":");
+  const dp = clean.split(":").map((x) => parseInt(x, 10));
+  if (dp.some((n) => Number.isNaN(n))) return 210;
+  if (dp.length === 2) return dp[0] * 60 + dp[1];
+  if (dp.length === 3) return dp[0] * 3600 + dp[1] * 60 + dp[2];
+  return 210;
+}
+
+function cleanRadioTitle(rawTitle: string, artist: string): string {
+  let title = (rawTitle || "").trim();
+  const primaryArtist = (artist || "").split(/,|&|feat\.|ft\./i)[0]?.trim();
+  if (primaryArtist && primaryArtist.length >= 2) {
+    const escaped = primaryArtist.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const prefixRe = new RegExp(`^${escaped}\\s*[-–—:|]\\s*`, "i");
+    if (prefixRe.test(title)) {
+      const stripped = title.replace(prefixRe, "").trim();
+      if (stripped.length >= 2) title = stripped;
+    }
+  }
+  return title
+    .replace(/\s*[\(\[](official(?:\s+music)?\s+video|official\s+audio|official\s+lyric\s+video|lyric\s+video|music\s+video|hd\s+upgrade|hd\s+remaster|visualizer|mv|lirik)[^\)\]]*[\)\]]/gi, "")
+    .replace(/#\S+/g, "")
+    .trim();
+}
+
+async function resolveYouTubeMusicVideoId(artist: string, title: string): Promise<string | null> {
+  try {
+    const query = `${artist} ${title}`.trim();
+    if (!query) return null;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2600);
+    const res = await fetch("https://music.youtube.com/youtubei/v1/search?prettyPrint=false", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+      },
+      body: JSON.stringify({
+        context: {
+          client: { clientName: "WEB_REMIX", clientVersion: "1.20240410.01.00", hl: "en", gl: "ID" }
+        },
+        query,
+        params: "EgWKAQIIAWoMEAMQBBAJEAoQBRAV"
+      }),
+      signal: controller.signal,
+      next: { revalidate: 3600 }
+    });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const data = await res.json();
+    let foundId: string | null = null;
+    const walk = (o: any) => {
+      if (!o || typeof o !== "object" || foundId) return;
+      if (o.musicResponsiveListItemRenderer) {
+        const r = o.musicResponsiveListItemRenderer;
+        const vid =
+          r.playlistItemData?.videoId ||
+          r.overlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer?.playNavigationEndpoint?.watchEndpoint?.videoId;
+        if (vid && typeof vid === "string") {
+          foundId = vid;
+          return;
+        }
+      }
+      for (const k of Object.keys(o)) walk(o[k]);
+    };
+    walk(data);
+    return foundId;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchYouTubeMusicRadio(
+  videoId: string,
+  seedArtist: string,
+  seedTitle: string
+): Promise<RelatedTrack[]> {
+  if (!videoId) return [];
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3200);
+    const res = await fetch("https://music.youtube.com/youtubei/v1/next?prettyPrint=false", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+      },
+      body: JSON.stringify({
+        context: {
+          client: { clientName: "WEB_REMIX", clientVersion: "1.20240410.01.00", hl: "en", gl: "ID" }
+        },
+        videoId,
+        playlistId: `RDAMVM${videoId}`,
+        isAudioOnly: true
+      }),
+      signal: controller.signal,
+      next: { revalidate: 1800 }
+    });
+    clearTimeout(timer);
+    if (!res.ok) return [];
+    const data = await res.json();
+
+    const rawItems: RelatedTrack[] = [];
+    const seenVideoIds = new Set<string>([videoId]);
+    const seedTitleKey = normalizeTitleKey(seedTitle);
+
+    const walk = (o: any) => {
+      if (!o || typeof o !== "object" || rawItems.length >= 28) return;
+      if (o.playlistPanelVideoRenderer) {
+        const p = o.playlistPanelVideoRenderer;
+        const vid = p.videoId;
+        if (vid && !seenVideoIds.has(vid)) {
+          const rawTitle = (p.title?.runs || []).map((x: any) => x.text || "").join("").trim();
+          const shortArtist = (p.shortBylineText?.runs || []).map((x: any) => x.text || "").join("").trim();
+          const longByline = (p.longBylineText?.runs || []).map((x: any) => x.text || "").join("").trim();
+          const longParts = longByline.split("•").map((s: string) => s.trim()).filter(Boolean);
+
+          const artist = (shortArtist || longParts[0] || "").replace(/\s*-\s*topic/i, "").trim();
+          const title = cleanRadioTitle(rawTitle, artist);
+          const durStr = p.lengthText?.runs?.[0]?.text || p.lengthText?.simpleText || "";
+          const durSec = parseDurationSec(durStr);
+
+          // Album is usually longParts[1] when it's not view/like counts or a bare 4-digit year
+          let album = "Single";
+          if (longParts[1] && !/(views|likes|ditonton|suka|plays|pemutaran)/i.test(longParts[1]) && !/^\d{4}$/.test(longParts[1])) {
+            album = longParts[1];
+          }
+
+          const thumbs = p.thumbnail?.thumbnails || [];
+          const rawThumb = thumbs[thumbs.length - 1]?.url || "";
+
+          if (
+            title &&
+            artist &&
+            durSec >= 60 &&
+            durSec <= 540 &&
+            !isJunkTrack(title, seedTitle) &&
+            normalizeTitleKey(title) !== seedTitleKey
+          ) {
+            seenVideoIds.add(vid);
+            rawItems.push({
+              id: `ytm-${vid}`,
+              title,
+              artist,
+              album,
+              duration: durSec,
+              cover: upscaleYtmThumb(rawThumb) || `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
+              youtubeId: vid,
+              genre: "",
+              reason: `Radio ${seedArtist}`,
+              tier: "ytm_radio"
+            });
+          }
+        }
+      }
+      for (const k of Object.keys(o)) walk(o[k]);
+    };
+    walk(data);
+
+    // Gently space out back-to-back identical artists while keeping YTM Radio's natural vibe flow
+    const spaced: RelatedTrack[] = [];
+    const deferred: RelatedTrack[] = [];
+    const artistCounts = new Map<string, number>();
+    const seedArtistLower = seedArtist.toLowerCase().trim();
+
+    for (const item of rawItems) {
+      const aKey = item.artist.toLowerCase().split(/,|&|feat\.|ft\./i)[0].trim();
+      const lastArtist = spaced.length > 0 ? spaced[spaced.length - 1].artist.toLowerCase().split(/,|&|feat\.|ft\./i)[0].trim() : seedArtistLower;
+      const count = artistCounts.get(aKey) || 0;
+
+      // Avoid putting the exact same seed artist at #1 if other great artists exist, and avoid back-to-back repeats
+      if ((aKey && aKey === lastArtist) || count >= 3) {
+        deferred.push(item);
+      } else {
+        spaced.push(item);
+        if (aKey) artistCounts.set(aKey, count + 1);
+      }
+    }
+
+    return [...spaced, ...deferred].slice(0, 24);
+  } catch {
+    return [];
+  }
 }
 
 async function fetchJsonWithTimeout(url: string, timeoutMs = 3200): Promise<any | null> {
@@ -285,25 +481,74 @@ export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const artist = searchParams.get("artist") || "";
   const title = searchParams.get("title") || "";
+  const videoIdParam = (searchParams.get("videoId") || "").trim();
 
-  if (!artist) {
+  if (!artist && !videoIdParam) {
     return NextResponse.json({ related: [] });
   }
 
   // Handle collab strings like "Hindia, Nadin Amizah" or "Bruno Mars & Lady Gaga"
   const primaryArtist = artist.split(/,|&|feat\.|ft\.|x /i)[0].trim() || artist.trim();
   const artistLower = primaryArtist.toLowerCase().trim();
+  const seedGenreParam = searchParams.get("genre") || "";
 
   let curatedRelated: string[] = [];
   for (const [key, list] of Object.entries(ARTIST_RELATIONS)) {
-    if (artistLower.includes(key) || key.includes(artistLower)) {
+    if (artistLower && (artistLower.includes(key) || key.includes(artistLower))) {
       curatedRelated = list;
       break;
     }
   }
 
   try {
-    // 1. Live collaborative-filtering graph via Deezer + iTunes fallback for genre & metadata
+    // 0. PRIMARY ENGINE: Official YouTube Music Radio (RDAMVM<videoId>)
+    // Gives real same-vibe, same-region, playable Up Next songs for ANY track (Indo viral, Indie, Koplo, Pop, Rock, Hip-Hop)!
+    const seedVideoId = videoIdParam || (await resolveYouTubeMusicVideoId(primaryArtist, title));
+    const ytmRadioTracks = seedVideoId
+      ? await fetchYouTubeMusicRadio(seedVideoId, primaryArtist || "Brnsic", title)
+      : [];
+
+    const seedTitleKey = normalizeTitleKey(title);
+    const seenTitleKeys = new Set<string>(seedTitleKey ? [seedTitleKey] : []);
+
+    const filterValid = (list: RelatedTrack[]): RelatedTrack[] => {
+      const out: RelatedTrack[] = [];
+      for (const item of list) {
+        if (!item.title || !item.artist) continue;
+        if (isJunkTrack(item.title, title)) continue;
+        const key = normalizeTitleKey(item.title);
+        if (!key || seenTitleKeys.has(key)) continue;
+        seenTitleKeys.add(key);
+        if (!item.genre && seedGenreParam) {
+          item.genre = seedGenreParam;
+        }
+        out.push(item);
+      }
+      return out;
+    };
+
+    const cleanYtmRadio = filterValid(ytmRadioTracks);
+
+    // If YouTube Music Radio already returned a rich 8+ track vibe-matched queue, return immediately!
+    if (cleanYtmRadio.length >= 8) {
+      const artistNetwork = Array.from(
+        new Set(
+          cleanYtmRadio
+            .map((t) => t.artist.split(/,|&|feat\.|ft\./i)[0].trim())
+            .filter((a) => a && a.toLowerCase() !== artistLower)
+        )
+      ).slice(0, 10);
+
+      return NextResponse.json({
+        related: cleanYtmRadio.slice(0, 28),
+        artistNetwork,
+        detectedGenre: seedGenreParam,
+        source: "ytm_radio",
+        seedVideoId
+      });
+    }
+
+    // 1. Secondary Fallback / Supplement: Live collaborative-filtering graph via Deezer + Curated Relations
     const [deezerGraph, itunesSame] = await Promise.all([
       fetchDeezerArtistGraph(primaryArtist),
       fetchItunesTracksForArtist(
@@ -311,18 +556,17 @@ export async function GET(request: Request) {
         `Lagu populer dari ${primaryArtist}`,
         "same_artist",
         true,
-        12
+        10
       )
     ]);
 
-    const seedGenreParam = searchParams.get("genre") || "";
     const detectedGenre = itunesSame.detectedGenre || seedGenreParam;
     const deezerArtistMap = new Map<string, { id: number; name: string }>();
     for (const rel of deezerGraph.relatedArtists) {
       deezerArtistMap.set(rel.name.toLowerCase().trim(), rel);
     }
 
-    // Merge curated + live Deezer related artists (preserving uniqueness, prioritizing overlap/live)
+    // Merge curated + live Deezer related artists (preserving uniqueness)
     const combinedRelatedNames: string[] = [];
     const seenArtistNames = new Set<string>([artistLower]);
 
@@ -361,77 +605,35 @@ export async function GET(request: Request) {
       })
     );
 
-    // 3. Same-genre radio & fallback bucket (Deezer Artist Radio first, then strict genre-matched iTunes, then YT InnerTube mix)
-    let genreBucket: RelatedTrack[] = [...(deezerGraph.radioTracks || [])];
-    if (relatedBuckets.flat().length + genreBucket.length < 8 && detectedGenre) {
-      const gRes = await fetchItunesTracksForArtist(
-        detectedGenre,
-        `Genre serupa: ${detectedGenre}`,
-        "genre_mood",
-        false,
-        25
-      );
-      const genreLower = detectedGenre.toLowerCase().trim();
-      const strictlyMatchedGenre = gRes.tracks.filter(
-        (t) => (t.genre || "").toLowerCase().includes(genreLower) || genreLower.includes((t.genre || "").toLowerCase())
-      );
-      genreBucket.push(...strictlyMatchedGenre);
-    }
-    if (relatedBuckets.flat().length + genreBucket.length < 8) {
-      const ytMix = await fetchYouTubeRelatedMix(primaryArtist, title, detectedGenre);
-      genreBucket.push(...ytMix);
-    }
-
-    // 4. Deduplicate & filter junk (karaoke, slowed+reverb, covers)
-    const seedTitleKey = normalizeTitleKey(title);
-    const seenTitleKeys = new Set<string>(seedTitleKey ? [seedTitleKey] : []);
-
-    const filterValid = (list: RelatedTrack[]): RelatedTrack[] => {
-      const out: RelatedTrack[] = [];
-      for (const item of list) {
-        if (!item.title || !item.artist) continue;
-        if (isJunkTrack(item.title, title)) continue;
-        const key = normalizeTitleKey(item.title);
-        if (!key || seenTitleKeys.has(key)) continue;
-        seenTitleKeys.add(key);
-        // Propagate detectedGenre if Deezer track lacks genre metadata
-        if (!item.genre && detectedGenre) {
-          item.genre = detectedGenre;
-        }
-        out.push(item);
-      }
-      return out;
-    };
-
     const sameArtistPool = filterValid([
       ...deezerGraph.sameArtistTracks,
       ...itunesSame.tracks
-    ]).slice(0, 4); // Cap same-artist tracks in radio so it doesn't monopolize the queue
+    ]).slice(0, 4);
 
     const cleanRelatedBuckets = relatedBuckets.map((b) => filterValid(b).slice(0, 4));
-    const cleanGenreBucket = filterValid(genreBucket).slice(0, 6);
+    // Only use Deezer's actual artist radio (never generic iTunes genre search like "Electronic"!)
+    const cleanRadioBucket = filterValid(deezerGraph.radioTracks || []).slice(0, 8);
 
-    // 5. Spotify/YT-Music style Round-Robin Interleaving:
-    // Alternate across related artists with occasional seed-artist tracks sprinkled in!
-    const collectedTracks: RelatedTrack[] = [];
+    // 3. Round-Robin Interleaving across related artists, starting with any YTM Radio hits first
+    const collectedTracks: RelatedTrack[] = [...cleanYtmRadio];
     const maxRounds = 4;
     for (let r = 0; r < maxRounds; r++) {
       for (const bucket of cleanRelatedBuckets) {
         if (bucket[r]) collectedTracks.push(bucket[r]);
       }
-      // Sprinkle 1 track from the seed artist on round 0 and round 2
       if ((r === 0 || r === 2) && sameArtistPool.length > 0) {
         const same = sameArtistPool.shift();
         if (same) collectedTracks.push(same);
       }
     }
-    // Append any remaining same-artist or genre tracks at the tail
-    collectedTracks.push(...sameArtistPool, ...cleanGenreBucket);
+    collectedTracks.push(...sameArtistPool, ...cleanRadioBucket);
 
     return NextResponse.json({
       related: collectedTracks.slice(0, 32),
       artistNetwork: combinedRelatedNames.slice(0, 10),
-      detectedGenre
+      detectedGenre,
+      source: cleanYtmRadio.length > 0 ? "ytm_radio+deezer" : "deezer_graph",
+      seedVideoId
     });
   } catch (err: any) {
     return NextResponse.json({ error: err.message, related: [] }, { status: 500 });

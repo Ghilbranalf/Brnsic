@@ -2077,7 +2077,9 @@ export default function BrnsicMusicPage() {
   // Player State Synchronization Refs (prevents stale closure looping & skips)
   const isPlayingRef = useRef<boolean>(false);
   const activeQueueRef = useRef<any[]>(activeQueue);
+  const relatedQueueRef = useRef<any[]>(relatedQueue);
   const activeQueueIndexRef = useRef<number>(0);
+  const searchAbortRef = useRef<AbortController | null>(null);
   const repeatModeRef = useRef<"off" | "all" | "one">("off");
   const shuffleModeRef = useRef<"off" | "standard" | "smart">("standard");
   const isAlbumLoopModeRef = useRef<boolean>(false);
@@ -2102,6 +2104,7 @@ export default function BrnsicMusicPage() {
   useEffect(() => { currentViewRef.current = currentView; }, [currentView]);
   useEffect(() => { isOnboardingModalOpenRef.current = isOnboardingModalOpen; }, [isOnboardingModalOpen]);
   useEffect(() => { shuffleModeRef.current = shuffleMode; }, [shuffleMode]);
+  useEffect(() => { relatedQueueRef.current = relatedQueue; }, [relatedQueue]);
   useEffect(() => { volumeRef.current = volume; }, [volume]);
   useEffect(() => { isMutedRef.current = isMuted; }, [isMuted]);
 
@@ -4608,8 +4611,25 @@ export default function BrnsicMusicPage() {
     youtubeStartTimerRef.current = window.setTimeout(() => {
       if (request !== playRequestIdRef.current || isPlayingRef.current || isUserExplicitlyPausedRef.current) return;
       pendingYouTubeRef.current = null;
+      // Try next YouTube candidate or safely advance instead of stopping dead!
+      if (availableCandidatesRef.current.length > candidateIndexRef.current + 1) {
+        candidateIndexRef.current += 1;
+        const nextVid = availableCandidatesRef.current[candidateIndexRef.current];
+        if (nextVid && ytPlayerRef.current?.loadVideoById) {
+          lastTrackChangeTimeRef.current = Date.now();
+          waitForYouTubeStart();
+          loadYouTubeSource(ytPlayerRef.current, nextVid, 0);
+          return;
+        }
+      }
+      if (consecutiveErrorsRef.current < 3 && activeQueueRef.current.length > 1) {
+        consecutiveErrorsRef.current += 1;
+        showToast("Lagu gagal dimuat, lanjut ke lagu berikutnya...");
+        playNextSongRef.current(false);
+        return;
+      }
       reportPlaybackFailure("Audio belum bisa dimulai. Coba putar dari pemutar YouTube.");
-    }, 10000);
+    }, 11000);
   }
 
   function loadYouTubeSource(player: any, id: string, position: number) {
@@ -4672,7 +4692,7 @@ export default function BrnsicMusicPage() {
       if (!videoId) return;
       bufferTimer = window.setTimeout(() => {
         bufferTimer = undefined;
-        if (document.hidden || request !== playRequestIdRef.current || isUserExplicitlyPausedRef.current ||
+        if (request !== playRequestIdRef.current || isUserExplicitlyPausedRef.current ||
             playbackModeRef.current !== "youtube" || player.getPlayerState?.() !== 3) return;
         const currentVideoId = player.getVideoData?.()?.video_id || activeVideoIdRef.current;
         if (currentVideoId !== videoId) return;
@@ -4681,6 +4701,12 @@ export default function BrnsicMusicPage() {
           return;
         }
         if (retriedRequest === request) {
+          if (consecutiveErrorsRef.current < 3 && activeQueueRef.current.length > 1) {
+            consecutiveErrorsRef.current += 1;
+            showToast("Koneksi lagu terputus, lanjut ke lagu berikutnya...");
+            playNextSongRef.current(false);
+            return;
+          }
           isUserExplicitlyPausedRef.current = true;
           player.pauseVideo?.();
           setIsLoadingSong(false);
@@ -4694,7 +4720,7 @@ export default function BrnsicMusicPage() {
         setIsLoadingSong(true);
         player.loadVideoById({ videoId, startSeconds: Math.max(0, position) });
         waitForYouTubeBuffer(player);
-      }, 15000);
+      }, 14000);
     };
 
     const initPlayer = () => {
@@ -4766,6 +4792,56 @@ export default function BrnsicMusicPage() {
                   loadYouTubeSource(ytPlayerRef.current, nextVid, 0);
                   return;
                 }
+              }
+              // If the direct videoId couldn't be embedded (e.g. error 101/150), try fetching alternate candidates for the same track once
+              const failedTrack = currentTrackRef.current;
+              const failedReq = playRequestIdRef.current;
+              if (failedTrack && availableCandidatesRef.current.length <= 1) {
+                const q = new URLSearchParams({
+                  artist: failedTrack.artist || "",
+                  title: failedTrack.title || "",
+                  q: `${failedTrack.artist || ""} ${failedTrack.title || ""}`.trim(),
+                  duration: String(failedTrack.duration || 210)
+                });
+                fetch("/api/youtube?" + q)
+                  .then((r) => (r.ok ? r.json() : null))
+                  .then((res) => {
+                    if (failedReq !== playRequestIdRef.current || isUserExplicitlyPausedRef.current) return;
+                    const failedId = activeVideoIdRef.current;
+                    const alts = [res?.videoId, ...(Array.isArray(res?.candidates) ? res.candidates : [])]
+                      .filter((id): id is string => Boolean(id) && id !== failedId);
+                    if (alts.length > 0 && ytPlayerRef.current?.loadVideoById) {
+                      availableCandidatesRef.current = [failedId || "", ...alts];
+                      candidateIndexRef.current = 1;
+                      lastTrackChangeTimeRef.current = Date.now();
+                      waitForYouTubeStart();
+                      loadYouTubeSource(ytPlayerRef.current, alts[0], 0);
+                      return;
+                    }
+                    if (consecutiveErrorsRef.current < 3) {
+                      consecutiveErrorsRef.current += 1;
+                      showToast("Lagu tidak tersedia, lanjut ke lagu berikutnya...");
+                      playNextSongRef.current(false);
+                    } else {
+                      reportPlaybackFailure("Lagu ini tidak bisa diputar di Brnsic. Coba buka di YouTube.");
+                    }
+                  })
+                  .catch(() => {
+                    if (failedReq !== playRequestIdRef.current || isUserExplicitlyPausedRef.current) return;
+                    if (consecutiveErrorsRef.current < 3) {
+                      consecutiveErrorsRef.current += 1;
+                      playNextSongRef.current(false);
+                    } else {
+                      reportPlaybackFailure("Lagu ini tidak bisa diputar di Brnsic. Coba buka di YouTube.");
+                    }
+                  });
+                return;
+              }
+              if (consecutiveErrorsRef.current < 3) {
+                consecutiveErrorsRef.current += 1;
+                showToast("Lagu tidak bisa diputar, lanjut ke lagu berikutnya...");
+                playNextSongRef.current(false);
+                return;
               }
               reportPlaybackFailure("Lagu ini tidak bisa diputar di Brnsic. Coba buka di YouTube.");
             },
@@ -5014,6 +5090,7 @@ export default function BrnsicMusicPage() {
 
     let bufferTimer: number | undefined;
     let retriedRequest = -1;
+    let retryCountForRequest = 0;
     let reconnectingRequest = -1;
     let reconnectPosition = 0;
     const canRecover = () => !isSilencePulse() && playbackModeRef.current === "audio" &&
@@ -5033,16 +5110,38 @@ export default function BrnsicMusicPage() {
     };
     const retryCurrentStream = () => {
       const request = playRequestIdRef.current;
-      if (retriedRequest === request) return false;
-      retriedRequest = request;
+      if (retriedRequest !== request) {
+        retriedRequest = request;
+        retryCountForRequest = 0;
+      }
+      if (retryCountForRequest >= 2) return false;
+      retryCountForRequest += 1;
       reconnectingRequest = request;
-      reconnectPosition = audioEl.currentTime || currentTimeRef.current;
+      reconnectPosition = audioEl.currentTime || currentTimeRef.current || 0;
       setIsLoadingSong(true);
+
+      // Force a fresh stream connection (cache-buster prevents reusing a broken Range response)
+      const vid = activeVideoIdRef.current;
+      if (!packagedPlaybackRef.current && vid) {
+        audioEl.src = `/api/stream?id=${encodeURIComponent(vid)}&r=${Date.now()}`;
+      }
+      const seekTarget = reconnectPosition;
+      const restorePos = () => {
+        if (request !== playRequestIdRef.current) return;
+        try {
+          if (seekTarget > 1 && Number.isFinite(audioEl.duration) && seekTarget < audioEl.duration - 1) {
+            audioEl.currentTime = seekTarget;
+          }
+        } catch {}
+      };
+      audioEl.addEventListener("loadedmetadata", restorePos, { once: true });
       audioEl.load();
-      audioEl.currentTime = reconnectPosition;
       audioEl.play().catch((error) => {
         if (request !== playRequestIdRef.current || !canRecover() || error.name === "AbortError") return;
-        if (!audioEl.error) pauseAfterBuffering();
+        if (!audioEl.error) {
+          if (!packagedPlaybackRef.current && vid) fallbackToYouTube(vid, seekTarget);
+          else pauseAfterBuffering();
+        }
       });
       return true;
     };
@@ -5051,20 +5150,21 @@ export default function BrnsicMusicPage() {
       const request = playRequestIdRef.current;
       bufferTimer = window.setTimeout(() => {
         bufferTimer = undefined;
-        if (request !== playRequestIdRef.current || !canRecover() || document.hidden ||
+        // NOTE: Do NOT skip recovery when document.hidden is true — users listen in background tabs!
+        if (request !== playRequestIdRef.current || !canRecover() ||
             audioEl.ended || audioEl.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) return;
         if (navigator.onLine === false) {
           waitForBuffer();
           return;
         }
         const id = activeVideoIdRef.current;
-        if (!packagedPlaybackRef.current && id && !isPlayingRef.current) {
+        if (!packagedPlaybackRef.current && id && !isPlayingRef.current && currentTimeRef.current < 1) {
           fallbackToYouTube(id, currentTimeRef.current);
         } else if (!retryCurrentStream()) {
           if (!packagedPlaybackRef.current && id) fallbackToYouTube(id, currentTimeRef.current);
           else pauseAfterBuffering();
         }
-      }, isPlayingRef.current ? 15000 : 7000);
+      }, isPlayingRef.current ? 12000 : 7000);
     }
 
     const updateAudioClock = () => {
@@ -5153,7 +5253,14 @@ export default function BrnsicMusicPage() {
     const onError = () => {
       if (!canRecover() || !audioEl.error || audioEl.error.code === MediaError.MEDIA_ERR_ABORTED) return;
       clearBufferTimer();
-      if (audioEl.error.code === MediaError.MEDIA_ERR_NETWORK && retryCurrentStream()) return;
+      // Retry stream on network OR decode/src-not-supported glitch caused by a mid-song chunk failure
+      if (
+        (audioEl.error.code === MediaError.MEDIA_ERR_NETWORK ||
+          (currentTimeRef.current > 2 && audioEl.error.code === MediaError.MEDIA_ERR_DECODE)) &&
+        retryCurrentStream()
+      ) {
+        return;
+      }
       const packaged = packagedPlaybackRef.current;
       if (packaged) {
         if (packaged.hls) {
@@ -5207,16 +5314,36 @@ export default function BrnsicMusicPage() {
   useEffect(() => {
     const isDesktop = typeof window !== "undefined" && window.innerWidth >= 1024;
     const pollInterval = (isMobilePlayerOpen || isZoomed || isDesktop) ? 200 : 750;
+    let lastProgressPos = -1;
+    let lastProgressAt = Date.now();
+    let lastProgressReq = playRequestIdRef.current;
+    let stallRecoveredReq = -1;
 
     const timer = setInterval(() => {
       const track = currentTrackRef.current;
       if (!track || !hasSessionPlaybackStartedRef.current) return;
+      const activeReq = playRequestIdRef.current;
+      if (activeReq !== lastProgressReq) {
+        lastProgressReq = activeReq;
+        lastProgressPos = -1;
+        lastProgressAt = Date.now();
+      }
       if (playbackModeRef.current === "audio" && nativeAudioRef.current) {
         const audioEl = nativeAudioRef.current;
         if (packagedPlaybackRef.current) {
           if (audioEl.readyState >= HTMLMediaElement.HAVE_METADATA && !audioEl.seeking) {
             syncPackagedClock(audioEl.currentTime);
           }
+          return;
+        }
+        // Missed-end safety net: if <audio> reached EOF while backgrounded or event was missed, advance!
+        if (
+          audioEl.ended &&
+          !hasTriggeredEndRef.current &&
+          !isUserExplicitlyPausedRef.current &&
+          !audioEl.src.includes("/audio/silence.wav")
+        ) {
+          handleTrackEnded("audio-poll-ended");
           return;
         }
         if ((isPlayingRef.current || audioEl.readyState >= HTMLMediaElement.HAVE_METADATA) &&
@@ -5260,6 +5387,57 @@ export default function BrnsicMusicPage() {
             track.duration ||
             210;
 
+          // Catch near-EOF silent stop (some browsers stop 0.2s before duration without firing ended)
+          if (
+            typeof liveDur === "number" &&
+            isFinite(liveDur) &&
+            liveDur > 10 &&
+            exactSeconds >= liveDur - 0.35 &&
+            audioEl.paused &&
+            !hasTriggeredEndRef.current &&
+            !isUserExplicitlyPausedRef.current
+          ) {
+            handleTrackEnded("audio-poll-eof");
+            return;
+          }
+
+          // Silent mid-song freeze watchdog: detect stalled progress even when browser doesn't emit stalled/error
+          if (!isUserExplicitlyPausedRef.current && isPlayingRef.current && !audioEl.ended) {
+            if (Math.abs(exactSeconds - lastProgressPos) >= 0.15) {
+              lastProgressPos = exactSeconds;
+              lastProgressAt = Date.now();
+            } else if (
+              Date.now() - lastProgressAt >= 12000 &&
+              Date.now() - lastTrackChangeTimeRef.current > 6000 &&
+              navigator.onLine !== false
+            ) {
+              lastProgressAt = Date.now();
+              const vid = activeVideoIdRef.current;
+              if (stallRecoveredReq !== activeReq && vid) {
+                stallRecoveredReq = activeReq;
+                const resumePos = exactSeconds;
+                audioEl.src = `/api/stream?id=${encodeURIComponent(vid)}&r=${Date.now()}`;
+                const restorePos = () => {
+                  if (activeReq !== playRequestIdRef.current) return;
+                  try {
+                    if (resumePos > 1 && Number.isFinite(audioEl.duration) && resumePos < audioEl.duration - 1) {
+                      audioEl.currentTime = resumePos;
+                    }
+                  } catch {}
+                };
+                audioEl.addEventListener("loadedmetadata", restorePos, { once: true });
+                audioEl.load();
+                audioEl.play().catch(() => {
+                  if (activeReq === playRequestIdRef.current && !isUserExplicitlyPausedRef.current) {
+                    fallbackToYouTube(vid, resumePos);
+                  }
+                });
+              } else if (vid) {
+                fallbackToYouTube(vid, exactSeconds);
+              }
+            }
+          }
+
           if (!hasLoggedCompletionRef.current && effectiveDur > 25 && exactSeconds / effectiveDur >= 0.8) {
             hasLoggedCompletionRef.current = true;
             recordTasteInteraction(track, "complete");
@@ -5273,6 +5451,17 @@ export default function BrnsicMusicPage() {
         try {
           const state = ytPlayerRef.current.getPlayerState ? ytPlayerRef.current.getPlayerState() : -1;
           const videoId = ytPlayerRef.current.getVideoData?.()?.video_id;
+          // Missed-end safety net for YouTube player
+          if (
+            state === 0 &&
+            (!videoId || videoId === activeVideoIdRef.current) &&
+            !hasTriggeredEndRef.current &&
+            !isUserExplicitlyPausedRef.current &&
+            Date.now() - lastTrackChangeTimeRef.current > 6000
+          ) {
+            handleTrackEnded("youtube-poll-ended");
+            return;
+          }
           if (state === 1 && (!videoId || videoId === activeVideoIdRef.current)) {
             const exactSeconds = ytPlayerRef.current.getCurrentTime();
             if (typeof exactSeconds === "number" && !isNaN(exactSeconds)) {
@@ -5345,6 +5534,21 @@ export default function BrnsicMusicPage() {
         syncPackagedClock(audio.currentTime);
       } else {
         playbackClock.set(currentTimeRef.current);
+      }
+      // Recover immediately if a song ended or stalled while the tab was hidden
+      if (hasSessionPlaybackStartedRef.current && !isUserExplicitlyPausedRef.current) {
+        if (playbackModeRef.current === "audio" && audio) {
+          if (audio.ended && !hasTriggeredEndRef.current) {
+            handleTrackEnded("audio-visible-ended");
+          } else if (isPlayingRef.current && audio.paused && audio.src && !audio.src.includes("silence.wav")) {
+            audio.play().catch(() => {});
+          }
+        } else if (playbackModeRef.current === "youtube" && ytPlayerRef.current) {
+          const ytState = ytPlayerRef.current.getPlayerState?.();
+          if (ytState === 0 && !hasTriggeredEndRef.current && Date.now() - lastTrackChangeTimeRef.current > 6000) {
+            handleTrackEnded("youtube-visible-ended");
+          }
+        }
       }
     };
     document.addEventListener("visibilitychange", refreshPosition);
@@ -5526,28 +5730,35 @@ export default function BrnsicMusicPage() {
     }
 
     // Fetch related songs asynchronously (skipped when handlePlaySingleSongWithRadio handles it directly)
+    const initialRelatedVid = song.youtubeId || getVerifiedVideoId(song.title, song.artist) || "";
     if (!skipRelatedFetch) {
       fetch(
         `/api/related?artist=${encodeURIComponent(song.artist)}&title=${encodeURIComponent(
           song.title
-        )}&genre=${encodeURIComponent(song.genre || "")}`
+        )}&genre=${encodeURIComponent(song.genre || "")}&videoId=${encodeURIComponent(initialRelatedVid)}`
       )
         .then((r) => r.json())
         .then((d) => {
           if (currentRequestId !== playRequestIdRef.current) return;
           if (d.related && d.related.length > 0) {
-            const freshRelated = d.related.filter((item: any) => {
-              const title = (item.title || item.trackName || "").toLowerCase().trim();
-              const id = item.id || item.trackId;
+            const normalizedRelated = d.related.map((item: any) => ({
+              ...normalizeSong(item),
+              tier: item.tier,
+              reason: item.reason
+            }));
+            const freshRelated = normalizedRelated.filter((item: any) => {
+              const title = (item.title || "").toLowerCase().trim();
+              const id = item.id;
               const isPlayed = playedSongTitlesRef.current.has(title);
               const isDisliked = dislikedSongIds.includes(id) || dislikedSongIds.includes(title);
-              return !isPlayed && !isDisliked;
+              return title && !isPlayed && !isDisliked;
             });
-            const safeRelated = freshRelated.length > 0 ? freshRelated : d.related.filter((item: any) => {
-              const title = (item.title || item.trackName || "").toLowerCase().trim();
-              const id = item.id || item.trackId;
-              return !dislikedSongIds.includes(id) && !dislikedSongIds.includes(title);
+            const safeRelated = freshRelated.length > 0 ? freshRelated : normalizedRelated.filter((item: any) => {
+              const title = (item.title || "").toLowerCase().trim();
+              const id = item.id;
+              return title && !dislikedSongIds.includes(id) && !dislikedSongIds.includes(title);
             });
+            relatedQueueRef.current = safeRelated;
             setRelatedQueue(safeRelated);
           }
         })
@@ -5646,6 +5857,12 @@ export default function BrnsicMusicPage() {
     const timeout = window.setTimeout(() => lookup.abort(), 12000);
     const failLookup = () => {
       if (currentRequestId === playRequestIdRef.current && !isUserExplicitlyPausedRef.current) {
+        if (consecutiveErrorsRef.current < 3 && activeQueueRef.current.length > 1) {
+          consecutiveErrorsRef.current += 1;
+          showToast(`Audio “${song.title}” belum tersedia, lanjut lagu berikutnya...`);
+          playNextSongRef.current(false);
+          return;
+        }
         reportPlaybackFailure(`Audio “${song.title}” belum tersedia. Coba pilih lagu lain.`);
       }
     };
@@ -5773,10 +5990,11 @@ export default function BrnsicMusicPage() {
     setActiveQueueIndex(0);
 
     try {
+      const seedVid = song.youtubeId || getVerifiedVideoId(song.title, song.artist) || "";
       const res = await fetch(
         `/api/related?artist=${encodeURIComponent(song.artist)}&title=${encodeURIComponent(
           song.title
-        )}&genre=${encodeURIComponent(song.genre || "")}`
+        )}&genre=${encodeURIComponent(song.genre || "")}&videoId=${encodeURIComponent(seedVid)}`
       );
       if (radioRequestId !== playRequestIdRef.current) return;
       if (res.ok) {
@@ -5784,70 +6002,90 @@ export default function BrnsicMusicPage() {
         if (radioRequestId !== playRequestIdRef.current) return;
         const rawRelated = Array.isArray(data.related) ? data.related : [];
         const incomingRelated = rawRelated
-          .map((item: any) => normalizeSong(item))
-          .filter((item: Track) => {
+          .map((item: any) => ({
+            ...normalizeSong(item),
+            tier: item.tier,
+            reason: item.reason
+          }))
+          .filter((item: any) => {
             const title = (item.title || "").toLowerCase().trim();
             const id = item.id;
             return title && !dislikedSongIds.includes(id) && !dislikedSongIds.includes(title);
           });
+        relatedQueueRef.current = incomingRelated;
         setRelatedQueue(incomingRelated);
 
-        // Spotify-grade Artist & Genre Radio Queue:
-        // Strictly stay in the seed song's real artist/genre network — NEVER hijack into unrelated Indonesian pop charts!
+        // Preserve official YouTube Music Radio flow directly — never scramble or flatten it with DEFAULT_VECTOR!
         originalQueueRef.current = [song, ...incomingRelated];
 
         const cleanSongTitle = (song.title || "").toLowerCase().trim();
-        const seedVec = extractTrackFeatureVector(song);
-        const isIndoSeed = seedVec[4] >= 0.7 || seedVec[7] >= 0.5;
-        const regionalFallback = isIndoSeed
-          ? [...(indonesiaTop50 || []), ...(globalTrending || [])]
-          : [...(globalTrending || []), ...(indonesiaTop50 || [])];
-        const genreFilteredFallback = regionalFallback.filter((t) => {
-          const tVec = extractTrackFeatureVector(t);
-          if (!isIndoSeed && tVec[4] >= 0.85 && tVec[9] <= 0.25) return false;
-          if (seedVec[6] < 0.2 && tVec[6] > 0.5) return false;
-          return computeCosineSimilarity(seedVec, tVec) >= 0.8;
-        });
+        const radioCooldownSet = new Set<string>([
+          ...(cleanSongTitle ? [cleanSongTitle] : []),
+          ...recentHistoryRef.current,
+          ...Array.from(playedSongTitlesRef.current)
+        ]);
 
-        const candidatePool =
-          incomingRelated.length >= 1
-            ? incomingRelated
-            : genreFilteredFallback.length >= 2
-            ? genreFilteredFallback
-            : regionalFallback;
+        const isYtmRadio = data.source === "ytm_radio" || incomingRelated.some((t: any) => t.tier === "ytm_radio");
 
-        const radioCooldown = Array.from(
-          new Set([
-            ...(cleanSongTitle ? [cleanSongTitle] : []),
-            ...recentHistoryRef.current,
-            ...Array.from(playedSongTitlesRef.current)
-          ])
-        );
-
-        const rankedDiscovery = rankTracksByDeepLearning(
-          userTasteVector,
-          candidatePool,
-          radioCooldown,
-          dislikedSongIds,
-          30,
-          false,
-          [],
-          {
-            seedTrack: song,
-            seedWeight: 0.92,
-            artistWeights: userTaste.artistWeights,
-            playCounts: userTaste.playCounts,
-            maxPerArtist: 3,
-            diversityWeight: 0.45,
-            recentArtists: song.artist ? [song.artist] : []
+        let finalDiscovery: any[] = [];
+        if (isYtmRadio && incomingRelated.length > 0) {
+          const seenTitles = new Set<string>(cleanSongTitle ? [cleanSongTitle] : []);
+          const freshRadio: any[] = [];
+          const recycledRadio: any[] = [];
+          for (const item of incomingRelated) {
+            const tKey = (item.title || "").toLowerCase().trim();
+            if (!tKey || seenTitles.has(tKey)) continue;
+            seenTitles.add(tKey);
+            if (!radioCooldownSet.has(tKey)) {
+              freshRadio.push(item);
+            } else {
+              recycledRadio.push(item);
+            }
           }
-        );
+          // Keep natural YouTube Music Radio order (top tracks are strongest vibe matches!)
+          finalDiscovery = (freshRadio.length >= 3 ? freshRadio : [...freshRadio, ...recycledRadio]).slice(0, 24);
+        } else {
+          const seedVec = extractTrackFeatureVector(song);
+          const isIndoSeed = seedVec[4] >= 0.7 || seedVec[7] >= 0.5;
+          const regionalFallback = isIndoSeed
+            ? [...(indonesiaTop50 || []), ...(globalTrending || [])]
+            : [...(globalTrending || []), ...(indonesiaTop50 || [])];
+          const genreFilteredFallback = regionalFallback.filter((t) => {
+            const tVec = extractTrackFeatureVector(t);
+            if (!isIndoSeed && tVec[4] >= 0.85 && tVec[9] <= 0.25) return false;
+            if (seedVec[6] < 0.2 && tVec[6] > 0.5) return false;
+            return computeCosineSimilarity(seedVec, tVec) >= 0.82;
+          });
 
-        // Shuffle discovery order when shuffle is active so next tracks vary across sessions
-        const finalDiscovery =
-          shuffleModeRef.current !== "off" && rankedDiscovery.length > 2
-            ? balancedShuffle(rankedDiscovery, playedSongTitlesRef.current)
-            : rankedDiscovery;
+          const candidatePool =
+            incomingRelated.length >= 1
+              ? incomingRelated
+              : genreFilteredFallback.length >= 2
+              ? genreFilteredFallback
+              : regionalFallback;
+
+          const rankedDiscovery = rankTracksByDeepLearning(
+            userTasteVector,
+            candidatePool,
+            Array.from(radioCooldownSet),
+            dislikedSongIds,
+            24,
+            false,
+            [],
+            {
+              seedTrack: song,
+              seedWeight: 0.94,
+              artistWeights: userTaste.artistWeights,
+              playCounts: userTaste.playCounts,
+              maxPerArtist: 2,
+              diversityWeight: 0.45,
+              recentArtists: song.artist ? [song.artist] : []
+            }
+          );
+
+          finalDiscovery = rankedDiscovery;
+        }
+
         const radioQueue = [song, ...finalDiscovery];
 
         activeQueueRef.current = radioQueue;
@@ -6072,29 +6310,43 @@ export default function BrnsicMusicPage() {
           setActiveQueueIndex(nextIdx);
           playAnySong(candidate, userTriggered);
 
-          // If in Smart Shuffle mode and upcoming queue is getting low (<= 3 tracks left),
-          // dynamically generate and append more smart recommendations so music never stops!
-          if (currentShuffleMode === "smart" && currentQ.length - nextIdx <= 3) {
-            const freshSmartCandidates = getSmartShuffleCandidates(
-              candidate,
-              currentQ,
-              playedSongTitlesRef.current,
-              userTaste,
-              {
-                related: relatedQueue,
-                topIndo: indonesiaTop50,
-                mostPlayed: mostPlayedIndonesia,
-                globalTrending: globalTrending
-              },
-              4,
-              dislikedSongIds,
-              userTasteVector
-            );
-            if (freshSmartCandidates.length > 0) {
-              const updated = [...currentQ, ...freshSmartCandidates];
-              activeQueueRef.current = updated;
-              setActiveQueue(updated);
-            }
+          // Proactively replenish upcoming queue when <= 2 tracks remain (Repeat OFF & not album loop)
+          // so post-song autoplay stays locked to the current song's YouTube Music Radio vibe!
+          if (currentMode === "off" && !isLoopAlbum && currentQ.length - nextIdx <= 2) {
+            const seedVid = candidate.youtubeId || getVerifiedVideoId(candidate.title, candidate.artist) || "";
+            const reqSnapshot = playRequestIdRef.current;
+            fetch(
+              `/api/related?artist=${encodeURIComponent(candidate.artist || "")}&title=${encodeURIComponent(
+                candidate.title || ""
+              )}&genre=${encodeURIComponent(candidate.genre || "")}&videoId=${encodeURIComponent(seedVid)}`
+            )
+              .then((r) => (r.ok ? r.json() : null))
+              .then((relData) => {
+                if (!relData?.related?.length || reqSnapshot !== playRequestIdRef.current) return;
+                const latestQ = activeQueueRef.current;
+                const existingTitles = new Set(
+                  latestQ.map((s: any) => (s?.title || s?.trackName || "").toLowerCase().trim())
+                );
+                const toAppend = relData.related
+                  .map((item: any) => ({ ...normalizeSong(item), tier: item.tier, reason: item.reason }))
+                  .filter((item: any) => {
+                    const t = (item.title || "").toLowerCase().trim();
+                    return (
+                      t &&
+                      !existingTitles.has(t) &&
+                      !playedSongTitlesRef.current.has(t) &&
+                      !dislikedSongIds.includes(item.id) &&
+                      !dislikedSongIds.includes(t)
+                    );
+                  })
+                  .slice(0, 8);
+                if (toAppend.length > 0) {
+                  const updated = [...latestQ, ...toAppend];
+                  activeQueueRef.current = updated;
+                  setActiveQueue(updated);
+                }
+              })
+              .catch(() => {});
           }
           return;
         }
@@ -6157,8 +6409,8 @@ export default function BrnsicMusicPage() {
     ]);
     const sessionCooldownList = Array.from(sessionCooldownSet);
 
-    // A. Pick next unplayed from related recommendations first (stay in the current song's vibe!)
-    let activeRelatedPool = relatedQueue || [];
+    // A. Pick next unplayed from related recommendations first (stay strictly in the current song's vibe!)
+    let activeRelatedPool = relatedQueueRef.current || relatedQueue || [];
     const filterUnplayed = (list: any[]) =>
       list.filter((t: any) => {
         const title = (t?.title || t?.trackName || "").toLowerCase().trim();
@@ -6172,22 +6424,52 @@ export default function BrnsicMusicPage() {
       });
 
     let unplayedRelated = filterUnplayed(activeRelatedPool);
-    if (unplayedRelated.length < 2 && currentTrack?.artist) {
+    if (unplayedRelated.length < 2 && (currentTrack?.artist || currentTrack?.youtubeId)) {
       try {
+        const curVid = currentTrack?.youtubeId || getVerifiedVideoId(currentTrack?.title || "", currentTrack?.artist || "") || "";
         const relRes = await fetch(
-          `/api/related?artist=${encodeURIComponent(currentTrack.artist)}&title=${encodeURIComponent(
-            currentTrack.title || ""
-          )}&genre=${encodeURIComponent(currentTrack.genre || "")}`
+          `/api/related?artist=${encodeURIComponent(currentTrack?.artist || "")}&title=${encodeURIComponent(
+            currentTrack?.title || ""
+          )}&genre=${encodeURIComponent(currentTrack?.genre || "")}&videoId=${encodeURIComponent(curVid)}`
         );
         if (relRes.ok) {
           const relData = await relRes.json();
           if (Array.isArray(relData?.related) && relData.related.length > 0) {
-            activeRelatedPool = relData.related;
-            setRelatedQueue(relData.related);
+            activeRelatedPool = relData.related.map((item: any) => ({
+              ...normalizeSong(item),
+              tier: item.tier,
+              reason: item.reason
+            }));
+            relatedQueueRef.current = activeRelatedPool;
+            setRelatedQueue(activeRelatedPool);
             unplayedRelated = filterUnplayed(activeRelatedPool);
           }
         }
       } catch (e) {}
+    }
+
+    // If we have fresh related / YouTube Music Radio tracks, follow their vibe order directly!
+    if (unplayedRelated.length > 0) {
+      const currentArtistLower = (currentTrack?.artist || "").toLowerCase().trim();
+      const nonSameArtist = unplayedRelated.filter(
+        (c) => (c.artist || "").toLowerCase().trim() !== currentArtistLower
+      );
+      const orderedPool = nonSameArtist.length > 0 ? nonSameArtist : unplayedRelated;
+      const nextSong = normalizeSong(orderedPool[0]);
+      markPlayed(nextSong);
+      // Append nextSong plus up to 6 following vibe-matched radio tracks so the queue stays rich
+      const trailingRadio = orderedPool
+        .slice(1, 7)
+        .map((item: any) => normalizeSong(item))
+        .filter((item: Track) => (item.title || "").toLowerCase().trim() !== (nextSong.title || "").toLowerCase().trim());
+      const nextQ = [...currentQ, nextSong, ...trailingRadio];
+      const nextIdx = currentQ.length;
+      activeQueueRef.current = nextQ;
+      activeQueueIndexRef.current = nextIdx;
+      setActiveQueue(nextQ);
+      setActiveQueueIndex(nextIdx);
+      playAnySong(nextSong, userTriggered);
+      return;
     }
 
     const seedVec = currentTrack ? extractTrackFeatureVector(currentTrack) : null;
@@ -6209,14 +6491,12 @@ export default function BrnsicMusicPage() {
           const tVec = extractTrackFeatureVector(t);
           if (!isIndoSeed && tVec[4] >= 0.85 && tVec[9] <= 0.25) return false;
           if (seedVec[6] < 0.2 && tVec[6] > 0.5) return false;
-          return computeCosineSimilarity(seedVec, tVec) >= 0.8;
+          return computeCosineSimilarity(seedVec, tVec) >= 0.82;
         })
       : rawFallbackPool;
 
     const candidatePool =
-      unplayedRelated.length >= 1
-        ? unplayedRelated
-        : genreMatchedFallback.length >= 2
+      genreMatchedFallback.length >= 2
         ? genreMatchedFallback
         : rawFallbackPool;
 
@@ -6343,6 +6623,10 @@ export default function BrnsicMusicPage() {
     setSearchCorrectedQuery(null);
     setIsSearching(false);
     if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+    if (searchAbortRef.current) {
+      searchAbortRef.current.abort();
+      searchAbortRef.current = null;
+    }
   };
 
   // SPOTIFY-LIKE INSTANT SEARCH WITH FUZZY & TYPO MATCHING (0ms Client Response!)
@@ -6444,7 +6728,9 @@ export default function BrnsicMusicPage() {
     const filteredPool =
       strictMatches.length > 0
         ? strictMatches
-        : clientPool.filter((item) => qTokens.some((tok) => matchesToken(item, tok)));
+        : qTokens.length <= 1
+        ? clientPool.filter((item) => qTokens.some((tok) => tok.length >= 3 && matchesToken(item, tok)))
+        : [];
 
     const instantMatches = filteredPool.map((item, idx) => ({
       trackId: `instant-${item.youtubeId || idx}`,
@@ -6512,9 +6798,14 @@ export default function BrnsicMusicPage() {
       return;
     }
     latestSearchQueryRef.current = q;
+    if (searchAbortRef.current) {
+      searchAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    searchAbortRef.current = controller;
     try {
-      const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`);
-      if (latestSearchQueryRef.current !== q) return; // Stale keystroke response! Discard!
+      const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`, { signal: controller.signal });
+      if (controller.signal.aborted || latestSearchQueryRef.current !== q) return; // Stale keystroke response! Discard!
       const data = await res.json();
       if (latestSearchQueryRef.current === q) {
         if (data.correctedQuery) {
@@ -6537,7 +6828,8 @@ export default function BrnsicMusicPage() {
         setSearchAlbums(data.albums || []);
         setSearchSuggestions(data.suggestions || []);
       }
-    } catch (err) {
+    } catch (err: any) {
+      if (err?.name === "AbortError") return;
       if (latestSearchQueryRef.current === q) {
         setSearchResults(existingInstant);
       }
