@@ -7,6 +7,7 @@ import { audioTracks, getPackagedAudio, getYoutubeBeatTrack, searchPackagedAudio
 import { hlsQueueUrl, locateAudioTrack, planAudioQueue } from "@/lib/hls/queue";
 import type { SafeUser } from "@/lib/auth";
 import PhotoUploadButton from "@/components/PhotoUploadButton";
+import WebDynamicIsland from "@/components/WebDynamicIsland";
 import {
   buildUserTasteVector,
   buildTasteVectorFromHistory,
@@ -1679,6 +1680,7 @@ export default function BrnsicMusicPage() {
   const [showPermissionBanner, setShowPermissionBanner] = useState<boolean>(false);
   const [isDynamicIslandEnabled, setIsDynamicIslandEnabled] = useState<boolean>(true);
   const [islandPosition, setIslandPosition] = useState<"center" | "left" | "right">("center");
+  const [isVideoHidden, setIsVideoHidden] = useState<boolean>(true);
 
   // 12. Update Popup State
   const [isUpdateModalOpen, setIsUpdateModalOpen] = useState<boolean>(false);
@@ -2184,6 +2186,15 @@ export default function BrnsicMusicPage() {
   const isUnlockingAudioRef = useRef<boolean>(false);
   const fallbackTriggeredReqIdRef = useRef<number>(-1);
   const prefetchedStreamIdsRef = useRef<Set<string>>(new Set());
+  const reconnectingRequestRef = useRef<number>(-1);
+  const reconnectPositionRef = useRef<number>(0);
+  const retriedRequestRef = useRef<number>(-1);
+  const retryCountForRequestRef = useRef<number>(0);
+  const retryCurrentStreamRef = useRef<((forceRefresh?: boolean) => boolean) | null>(null);
+  const lastKeepaliveTrackKeyRef = useRef<string>("");
+  const lastNativeSyncAtRef = useRef<number>(0);
+  const isVideoHiddenRef = useRef<boolean>(true);
+  const streamProxyUnavailableUntilRef = useRef<number>(0);
 
   const isIOSClient = () =>
     typeof navigator !== "undefined" &&
@@ -2275,38 +2286,14 @@ export default function BrnsicMusicPage() {
       }, 25);
       return;
     }
+    // For YouTube IFrame, set volume cleanly once (avoid 25ms cross-origin postMessage spam that causes audio stutter)
     const player = ytPlayerRef.current;
-    if (!player || typeof player.setVolume !== "function") {
-      onDone?.();
-      return;
+    if (player && typeof player.setVolume === "function") {
+      try {
+        player.setVolume(Math.max(0, Math.min(100, Math.round(targetVol))));
+      } catch (e) {}
     }
-    try {
-      const startVol = typeof player.getVolume === "function" ? player.getVolume() : targetVol;
-      if (Math.abs(targetVol - startVol) < 2 || durationMs <= 0) {
-        player.setVolume(targetVol);
-        onDone?.();
-        return;
-      }
-      const steps = Math.max(4, Math.round(durationMs / 25));
-      let step = 0;
-      volumeFadeIntervalRef.current = setInterval(() => {
-        step++;
-        const progress = step / steps;
-        const nextVol = Math.round(startVol + (targetVol - startVol) * progress);
-        try {
-          ytPlayerRef.current?.setVolume(Math.max(0, Math.min(100, nextVol)));
-        } catch (e) {}
-        if (step >= steps) {
-          if (volumeFadeIntervalRef.current) {
-            clearInterval(volumeFadeIntervalRef.current);
-            volumeFadeIntervalRef.current = null;
-          }
-          onDone?.();
-        }
-      }, 25);
-    } catch (e) {
-      onDone?.();
-    }
+    onDone?.();
   };
 
   useEffect(() => {
@@ -2321,7 +2308,7 @@ export default function BrnsicMusicPage() {
       isUserExplicitlyPausedRef.current = true;
       isPlayingRef.current = false;
       setIsPlaying(false);
-      stopBackgroundKeepalive();
+      stopBackgroundKeepalive(true);
       fadePlayerVolume(0, 600, () => {
         try {
           ytPlayerRef.current?.pauseVideo?.();
@@ -2342,18 +2329,32 @@ export default function BrnsicMusicPage() {
     return () => clearTimeout(id);
   }, [sleepTimerRemainingSec]);
 
-  // Warm the next stream once the current song is playing.
+  // Warm the next upcoming streams once the current song is playing smoothly so auto-next never stalls.
   useEffect(() => {
     if (!isPlaying || isLoadingSong || !hasSessionPlaybackStartedRef.current || activeQueue.length === 0) return;
     const warmStream = (vid: string) => {
       if (!vid || prefetchedStreamIdsRef.current.has(vid)) return;
+      if (Date.now() < streamProxyUnavailableUntilRef.current) return;
+      if (prefetchedStreamIdsRef.current.size > 80) {
+        prefetchedStreamIdsRef.current.clear();
+      }
       prefetchedStreamIdsRef.current.add(vid);
       fetch(`/api/stream?id=${encodeURIComponent(vid)}&prefetch=1`).catch(() => {});
     };
     const timer = setTimeout(() => {
-      if (!isPlayingRef.current || nativeAudioRef.current?.readyState === HTMLMediaElement.HAVE_CURRENT_DATA) return;
-      const nextCandidates = activeQueue.slice(activeQueueIndex + 1, activeQueueIndex + 2);
-      nextCandidates.forEach((track) => {
+      if (!isPlayingRef.current) return;
+      if (
+        playbackModeRef.current === "audio" &&
+        nativeAudioRef.current &&
+        nativeAudioRef.current.readyState < HTMLMediaElement.HAVE_FUTURE_DATA
+      ) {
+        return;
+      }
+      const upcoming = activeQueue.slice(activeQueueIndex + 1, activeQueueIndex + 3);
+      if (upcoming.length === 0 && relatedQueueRef.current.length > 0) {
+        upcoming.push(relatedQueueRef.current[0]);
+      }
+      upcoming.forEach((track) => {
         if (!track || !track.title || getPackagedAudio(track.id)) return;
         const cacheKey = `${(track.artist || "").toLowerCase().trim()}::${track.title.toLowerCase().trim()}`;
         const existingVid =
@@ -2713,6 +2714,11 @@ export default function BrnsicMusicPage() {
 
       const islandPos = localStorage.getItem("brnsic_island_pos");
       if (islandPos === "left" || islandPos === "right") setIslandPosition(islandPos);
+
+      const savedHideVideo = localStorage.getItem("brnsic_hide_video");
+      const shouldHideVideo = savedHideVideo !== "false";
+      setIsVideoHidden(shouldHideVideo);
+      isVideoHiddenRef.current = shouldHideVideo;
 
       setSeasonalTheme(getSeasonalTheme("auto"));
 
@@ -3210,7 +3216,29 @@ export default function BrnsicMusicPage() {
       else if (!isUserExplicitlyPausedRef.current) pauseCurrentPlayback(true);
     };
 
-    checkAuthSession();
+    let pendingNativeToken: string | undefined;
+    try {
+      const rawPending = (window as any).BrnsicNative?.consumePendingAuth?.();
+      if (rawPending && typeof rawPending === "string") {
+        const parsedPending = JSON.parse(rawPending);
+        if (parsedPending?.token) {
+          pendingNativeToken = parsedPending.token;
+          localStorage.setItem("brnsic_auth_token", parsedPending.token);
+          if (parsedPending.user) {
+            const parsedUser =
+              typeof parsedPending.user === "string"
+                ? JSON.parse(decodeURIComponent(parsedPending.user))
+                : parsedPending.user;
+            if (parsedUser?.id) {
+              setCurrentUser(parsedUser);
+              localStorage.setItem("brnsic_user_profile", JSON.stringify(parsedUser));
+            }
+          }
+        }
+      }
+    } catch (e) {}
+
+    checkAuthSession(pendingNativeToken);
 
     return () => {
       window.removeEventListener("popstate", handlePopState);
@@ -3299,28 +3327,39 @@ export default function BrnsicMusicPage() {
     };
   }, []);
 
-  const startBackgroundKeepalive = () => {
+  const startBackgroundKeepalive = (forceTrackSync = false) => {
     startWebAudioKeepalive();
     if (typeof window !== "undefined") {
       try {
-        const durMs = Math.round((currentTrackRef.current?.duration || 210) * 1000);
+        const track = currentTrackRef.current;
+        const durMs = Math.round((track?.duration || 210) * 1000);
         const posMs = Math.round((currentTimeRef.current || 0) * 1000);
-        if ((window as any).BrnsicNative?.playAudioWithDuration) {
+        const title = track?.title || "Brnsic Music";
+        const artist = track?.artist || "Memutar di latar belakang";
+        const cover = track?.cover || "";
+        const trackKey = `${track?.id || ""}::${title}::${artist}::${cover}::${durMs}`;
+
+        if (
+          !forceTrackSync &&
+          lastKeepaliveTrackKeyRef.current === trackKey &&
+          (window as any).BrnsicNative?.updateNativePlaybackState
+        ) {
+          (window as any).BrnsicNative.updateNativePlaybackState(true, posMs, durMs);
+        } else if ((window as any).BrnsicNative?.playAudioWithDuration) {
+          lastKeepaliveTrackKeyRef.current = trackKey;
           (window as any).BrnsicNative.playAudioWithDuration(
             "",
-            currentTrackRef.current?.title || "Brnsic Music",
-            currentTrackRef.current?.artist || "Memutar di latar belakang",
+            title,
+            artist,
             posMs,
-            currentTrackRef.current?.cover || "",
+            cover,
             durMs
           );
         } else if ((window as any).BrnsicNative?.startPlayback) {
-          (window as any).BrnsicNative.startPlayback(
-            currentTrackRef.current?.title || "Brnsic Music",
-            currentTrackRef.current?.artist || "Memutar di latar belakang",
-            currentTrackRef.current?.cover || ""
-          );
+          lastKeepaliveTrackKeyRef.current = trackKey;
+          (window as any).BrnsicNative.startPlayback(title, artist, cover);
         }
+        lastNativeSyncAtRef.current = Date.now();
       } catch (e) {}
     }
     if (typeof window !== "undefined" && "wakeLock" in navigator) {
@@ -3330,8 +3369,9 @@ export default function BrnsicMusicPage() {
     }
   };
 
-  const stopBackgroundKeepalive = () => {
+  const stopBackgroundKeepalive = (explicitUserPause = false) => {
     stopWebAudioKeepalive();
+    if (!explicitUserPause) return;
     if (typeof window !== "undefined") {
       try {
         if ((window as any).BrnsicNative?.pauseAudio) {
@@ -3479,7 +3519,47 @@ export default function BrnsicMusicPage() {
         (window as any).BrnsicNative.setDynamicIslandPosition(pos, 0);
       }
     } catch (e) {}
-    showToast(`Posisi Dynamic Island: ${pos === "center" ? "Tengah (Di Bawah Kamera)" : pos === "left" ? "Kiri Atas" : "Kanan Atas"}`);
+    showToast(`Posisi Dynamic Island: ${pos === "center" ? "Tengah" : pos === "left" ? "Kiri Atas" : "Kanan Atas"}`);
+  };
+
+  const handleToggleVideoHidden = (hidden: boolean) => {
+    setIsVideoHidden(hidden);
+    isVideoHiddenRef.current = hidden;
+    try {
+      localStorage.setItem("brnsic_hide_video", hidden ? "true" : "false");
+    } catch (e) {}
+    try {
+      ytPlayerRef.current?.setPlaybackQuality?.(hidden ? "small" : "default");
+    } catch (e) {}
+    showToast(
+      hidden
+        ? "Video disembunyikan (Mode hemat kuota & audio lebih lancar)"
+        : "Video ditampilkan kembali"
+    );
+  };
+
+  const handleOpenApkWithSession = () => {
+    if (typeof window === "undefined") return;
+    try {
+      const token = localStorage.getItem("brnsic_auth_token") || "";
+      if (token && currentUser) {
+        const compactUser = {
+          id: currentUser.id,
+          email: currentUser.email,
+          name: currentUser.name,
+          avatar: currentUser.avatar?.startsWith("data:") ? "" : currentUser.avatar || "",
+          createdAt: currentUser.createdAt,
+          onboardingCompleted: Boolean(currentUser.onboardingCompleted)
+        };
+        const deepLink = `brnsic://auth?login_success=true&token=${encodeURIComponent(token)}&user=${encodeURIComponent(
+          JSON.stringify(compactUser)
+        )}`;
+        window.location.href = deepLink;
+        showToast("Membuka APK Brnsic & menyambungkan akun otomatis...");
+        return;
+      }
+      window.location.href = `${window.location.origin}/api/auth/bridge`;
+    } catch (e) {}
   };
 
   const toggleLike = (songId: string) => {
@@ -4639,7 +4719,15 @@ export default function BrnsicMusicPage() {
     if (isMutedRef.current) player.mute?.();
     else player.unMute?.();
     if (!isIOSClient()) player.setVolume?.(Math.round(volumeRef.current * 100));
-    player.loadVideoById({ videoId: id, startSeconds: Math.max(0, position) });
+    const quality = isVideoHiddenRef.current ? "small" : "default";
+    player.loadVideoById({
+      videoId: id,
+      startSeconds: Math.max(0, position),
+      suggestedQuality: quality
+    });
+    try {
+      player.setPlaybackQuality?.(quality);
+    } catch {}
   }
 
   function fallbackToYouTube(id: string, position = 0) {
@@ -4681,6 +4769,7 @@ export default function BrnsicMusicPage() {
 
     let bufferTimer: number | undefined;
     let retriedRequest = -1;
+    let ytRetryStage = 0;
     const clearYouTubeBuffer = () => {
       window.clearTimeout(bufferTimer);
       bufferTimer = undefined;
@@ -4690,6 +4779,10 @@ export default function BrnsicMusicPage() {
       const request = playRequestIdRef.current;
       const videoId = player.getVideoData?.()?.video_id || activeVideoIdRef.current;
       if (!videoId) return;
+      if (retriedRequest !== request) {
+        retriedRequest = request;
+        ytRetryStage = 0;
+      }
       bufferTimer = window.setTimeout(() => {
         bufferTimer = undefined;
         if (request !== playRequestIdRef.current || isUserExplicitlyPausedRef.current ||
@@ -4700,27 +4793,53 @@ export default function BrnsicMusicPage() {
           waitForYouTubeBuffer(player);
           return;
         }
-        if (retriedRequest === request) {
-          if (consecutiveErrorsRef.current < 3 && activeQueueRef.current.length > 1) {
-            consecutiveErrorsRef.current += 1;
-            showToast("Koneksi lagu terputus, lanjut ke lagu berikutnya...");
-            playNextSongRef.current(false);
-            return;
-          }
-          isUserExplicitlyPausedRef.current = true;
-          player.pauseVideo?.();
-          setIsLoadingSong(false);
-          setIsPlaying(false);
-          isPlayingRef.current = false;
-          showToast("Koneksi audio terputus. Ketuk Putar untuk melanjutkan.");
+        const position = player.getCurrentTime?.() || currentTimeRef.current;
+        if (ytRetryStage === 0) {
+          // Stage 1: Gently drop video quality & nudge playback without wiping buffer
+          ytRetryStage = 1;
+          try {
+            player.setPlaybackQuality?.("small");
+            player.playVideo?.();
+          } catch {}
+          waitForYouTubeBuffer(player);
           return;
         }
-        retriedRequest = request;
-        const position = player.getCurrentTime?.() || currentTimeRef.current;
-        setIsLoadingSong(true);
-        player.loadVideoById({ videoId, startSeconds: Math.max(0, position) });
-        waitForYouTubeBuffer(player);
-      }, 14000);
+        if (ytRetryStage === 1) {
+          // Stage 2: Gentle seek nudge to unstick decoder without reloading the whole player
+          ytRetryStage = 2;
+          try {
+            player.setPlaybackQuality?.("small");
+            player.seekTo?.(Math.max(0, position), true);
+            player.playVideo?.();
+          } catch {}
+          waitForYouTubeBuffer(player);
+          return;
+        }
+        if (ytRetryStage === 2) {
+          // Stage 3: Clean reload at exact timestamp with low-bandwidth video
+          ytRetryStage = 3;
+          setIsLoadingSong(true);
+          player.loadVideoById({
+            videoId,
+            startSeconds: Math.max(0, position),
+            suggestedQuality: "small"
+          });
+          waitForYouTubeBuffer(player);
+          return;
+        }
+        if (consecutiveErrorsRef.current < 3 && activeQueueRef.current.length > 1) {
+          consecutiveErrorsRef.current += 1;
+          showToast("Koneksi lagu terputus, lanjut ke lagu berikutnya...");
+          playNextSongRef.current(false);
+          return;
+        }
+        isUserExplicitlyPausedRef.current = true;
+        player.pauseVideo?.();
+        setIsLoadingSong(false);
+        setIsPlaying(false);
+        isPlayingRef.current = false;
+        showToast("Koneksi audio terputus. Ketuk Putar untuk melanjutkan.");
+      }, ytRetryStage === 0 ? 9000 : 11000);
     };
 
     const initPlayer = () => {
@@ -4746,7 +4865,7 @@ export default function BrnsicMusicPage() {
             playsinline: 1,
             enablejsapi: 1,
             origin:
-              typeof window !== "undefined" && !window.location.origin.includes("localhost")
+              typeof window !== "undefined" && window.location.origin
                 ? window.location.origin
                 : "https://brnsic.vercel.app"
           },
@@ -4765,6 +4884,10 @@ export default function BrnsicMusicPage() {
             },
             onAutoplayBlocked: () => {
               if (playbackModeRef.current !== "youtube" || isPlayingRef.current) return;
+              if (isVideoHiddenRef.current) {
+                setIsVideoHidden(false);
+                isVideoHiddenRef.current = false;
+              }
               reportPlaybackFailure("Ketuk tombol putar di pemutar YouTube.", false);
               setIsMobilePlayerOpen(false);
               setIsZoomed(false);
@@ -4865,6 +4988,7 @@ export default function BrnsicMusicPage() {
                 }
                 setReadyYoutubeVideoId(videoId || activeVideoIdRef.current);
                 clearYouTubeStartTimer();
+                ytRetryStage = 0;
                 isUserExplicitlyPausedRef.current = false;
                 setIsLoadingSong(false);
                 // Playing: Audio has successfully started
@@ -4873,18 +4997,16 @@ export default function BrnsicMusicPage() {
                 hasTriggeredEndRef.current = false; // Safely unlock end trigger now that track is actively playing
                 consecutiveErrorsRef.current = 0; // Reset error streak on successful playback
                 startBackgroundKeepalive();
-                // Guarantee audio is unmuted and fade in smoothly after track switch
+                // Guarantee audio is unmuted cleanly & enforce low-bandwidth quality when video is hidden
                 try {
+                  if (isVideoHiddenRef.current) {
+                    event.target.setPlaybackQuality?.("small");
+                  }
                   if (!isMutedRef.current) {
                     event.target.unMute?.();
+                    pendingFadeInRef.current = false;
                     const targetVol = Math.max(10, Math.round(volumeRef.current * 100));
-                    if (pendingFadeInRef.current) {
-                      pendingFadeInRef.current = false;
-                      event.target.setVolume?.(0);
-                      fadePlayerVolume(targetVol, 240);
-                    } else {
-                      event.target.setVolume?.(targetVol);
-                    }
+                    event.target.setVolume?.(targetVol);
                   }
                 } catch (e) {}
 
@@ -5089,10 +5211,6 @@ export default function BrnsicMusicPage() {
       isUnlockingAudioRef.current || (audioEl.src || "").includes("silence.wav");
 
     let bufferTimer: number | undefined;
-    let retriedRequest = -1;
-    let retryCountForRequest = 0;
-    let reconnectingRequest = -1;
-    let reconnectPosition = 0;
     const canRecover = () => !isSilencePulse() && playbackModeRef.current === "audio" &&
       !isUserExplicitlyPausedRef.current && hasSessionPlaybackStartedRef.current;
     const clearBufferTimer = () => {
@@ -5101,43 +5219,58 @@ export default function BrnsicMusicPage() {
     };
     const pauseAfterBuffering = () => {
       isUserExplicitlyPausedRef.current = true;
-      reconnectingRequest = -1;
+      reconnectingRequestRef.current = -1;
       audioEl.pause();
       setIsLoadingSong(false);
       setIsPlaying(false);
       isPlayingRef.current = false;
       showToast("Koneksi audio terputus. Ketuk Putar untuk melanjutkan.");
     };
-    const retryCurrentStream = () => {
+    const retryCurrentStream = (forceRefresh = false) => {
       const request = playRequestIdRef.current;
-      if (retriedRequest !== request) {
-        retriedRequest = request;
-        retryCountForRequest = 0;
+      if (reconnectingRequestRef.current === request) return true;
+      if (retriedRequestRef.current !== request) {
+        retriedRequestRef.current = request;
+        retryCountForRequestRef.current = 0;
       }
-      if (retryCountForRequest >= 2) return false;
-      retryCountForRequest += 1;
-      reconnectingRequest = request;
-      reconnectPosition = audioEl.currentTime || currentTimeRef.current || 0;
+      if (retryCountForRequestRef.current >= 3) return false;
+      retryCountForRequestRef.current += 1;
+      reconnectingRequestRef.current = request;
+      const seekTarget = audioEl.currentTime || currentTimeRef.current || 0;
+      reconnectPositionRef.current = seekTarget;
       setIsLoadingSong(true);
 
-      // Force a fresh stream connection (cache-buster prevents reusing a broken Range response)
+      // Force a fresh stream connection (refresh=1 bypasses stale server URL; cache-buster bypasses broken Range cache)
       const vid = activeVideoIdRef.current;
       if (!packagedPlaybackRef.current && vid) {
-        audioEl.src = `/api/stream?id=${encodeURIComponent(vid)}&r=${Date.now()}`;
+        const refreshFlag = forceRefresh || retryCountForRequestRef.current >= 2 ? "&refresh=1" : "";
+        audioEl.src = `/api/stream?id=${encodeURIComponent(vid)}${refreshFlag}&r=${Date.now()}`;
       }
-      const seekTarget = reconnectPosition;
+
+      // Mute momentarily during seek restore so user never hears a 0:00 audio blip before jumping back
+      let restored = false;
+      if (seekTarget > 1) {
+        audioEl.muted = true;
+      }
       const restorePos = () => {
-        if (request !== playRequestIdRef.current) return;
+        if (restored || request !== playRequestIdRef.current) return;
         try {
           if (seekTarget > 1 && Number.isFinite(audioEl.duration) && seekTarget < audioEl.duration - 1) {
-            audioEl.currentTime = seekTarget;
+            if (Math.abs(audioEl.currentTime - seekTarget) > 0.75) {
+              audioEl.currentTime = seekTarget;
+            }
           }
+          restored = true;
         } catch {}
+        audioEl.muted = isMutedRef.current;
       };
       audioEl.addEventListener("loadedmetadata", restorePos, { once: true });
+      audioEl.addEventListener("canplay", restorePos, { once: true });
       audioEl.load();
       audioEl.play().catch((error) => {
+        audioEl.muted = isMutedRef.current;
         if (request !== playRequestIdRef.current || !canRecover() || error.name === "AbortError") return;
+        reconnectingRequestRef.current = -1;
         if (!audioEl.error) {
           if (!packagedPlaybackRef.current && vid) fallbackToYouTube(vid, seekTarget);
           else pauseAfterBuffering();
@@ -5145,6 +5278,8 @@ export default function BrnsicMusicPage() {
       });
       return true;
     };
+    retryCurrentStreamRef.current = retryCurrentStream;
+
     function waitForBuffer() {
       if (!canRecover() || audioEl.ended || bufferTimer !== undefined) return;
       const request = playRequestIdRef.current;
@@ -5157,14 +5292,16 @@ export default function BrnsicMusicPage() {
           waitForBuffer();
           return;
         }
+        // Clear in-progress reconnect flag if this recovery attempt itself stalled
+        if (reconnectingRequestRef.current === request) {
+          reconnectingRequestRef.current = -1;
+        }
         const id = activeVideoIdRef.current;
-        if (!packagedPlaybackRef.current && id && !isPlayingRef.current && currentTimeRef.current < 1) {
-          fallbackToYouTube(id, currentTimeRef.current);
-        } else if (!retryCurrentStream()) {
+        if (!retryCurrentStream(true)) {
           if (!packagedPlaybackRef.current && id) fallbackToYouTube(id, currentTimeRef.current);
           else pauseAfterBuffering();
         }
-      }, isPlayingRef.current ? 12000 : 7000);
+      }, isPlayingRef.current ? 13000 : 10000);
     }
 
     const updateAudioClock = () => {
@@ -5181,7 +5318,8 @@ export default function BrnsicMusicPage() {
     const onPlay = () => {
       if (isSilencePulse() || playbackModeRef.current !== "audio") return;
       clearBufferTimer();
-      reconnectingRequest = -1;
+      reconnectingRequestRef.current = -1;
+      audioEl.muted = isMutedRef.current;
       if (isUserExplicitlyPausedRef.current) {
         audioEl.pause();
         return;
@@ -5229,9 +5367,23 @@ export default function BrnsicMusicPage() {
       if (Date.now() - lastTrackChangeTimeRef.current < 1600 && !isUserExplicitlyPausedRef.current) {
         return;
       }
-      if (reconnectingRequest === playRequestIdRef.current && !isUserExplicitlyPausedRef.current) return;
+      if (reconnectingRequestRef.current === playRequestIdRef.current && !isUserExplicitlyPausedRef.current) return;
       clearBufferTimer();
       if (!audioEl.ended) {
+        // Shield against involuntary OS/WebView pauses inside Android APK when the user did NOT tap pause
+        const isNative =
+          (typeof window !== "undefined" && Boolean((window as any).BrnsicNative)) ||
+          (typeof navigator !== "undefined" && navigator.userAgent.includes("BrnsicNative"));
+        if (
+          isNative &&
+          !isUserExplicitlyPausedRef.current &&
+          isPlayingRef.current &&
+          audioEl.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
+          !audioEl.error
+        ) {
+          audioEl.play().catch(() => {});
+          return;
+        }
         setIsPlaying(false);
         isPlayingRef.current = false;
         if (typeof window !== "undefined" && "mediaSession" in navigator) {
@@ -5245,6 +5397,7 @@ export default function BrnsicMusicPage() {
     const onEnded = () => {
       if (isSilencePulse() || playbackModeRef.current !== "audio") return;
       clearBufferTimer();
+      reconnectingRequestRef.current = -1;
       if (audioEl.ended && hasUserStartedPlaybackRef.current && !isUserExplicitlyPausedRef.current) {
         handleTrackEnded("native-audio-ended");
       }
@@ -5253,15 +5406,33 @@ export default function BrnsicMusicPage() {
     const onError = () => {
       if (!canRecover() || !audioEl.error || audioEl.error.code === MediaError.MEDIA_ERR_ABORTED) return;
       clearBufferTimer();
-      // Retry stream on network OR decode/src-not-supported glitch caused by a mid-song chunk failure
+      const wasReconnecting = reconnectingRequestRef.current === playRequestIdRef.current;
+      reconnectingRequestRef.current = -1;
+      const packaged = packagedPlaybackRef.current;
+      const vid = activeVideoIdRef.current;
+
+      // Fast circuit-breaker: if /api/stream returns 404/502 on initial load (e.g. YouTube blocks serverless IP),
+      // switch immediately to YouTube with 0 wasted retries and skip doomed /api/stream fetches for 5 minutes!
+      if (
+        !packaged &&
+        vid &&
+        currentTimeRef.current < 1 &&
+        (audioEl.error.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED ||
+          audioEl.error.code === MediaError.MEDIA_ERR_NETWORK)
+      ) {
+        streamProxyUnavailableUntilRef.current = Date.now() + 5 * 60 * 1000;
+        fallbackToYouTube(vid, 0);
+        return;
+      }
+
+      // Retry stream only for mid-song transient network/decode drops or packaged audio
       if (
         (audioEl.error.code === MediaError.MEDIA_ERR_NETWORK ||
-          (currentTimeRef.current > 2 && audioEl.error.code === MediaError.MEDIA_ERR_DECODE)) &&
-        retryCurrentStream()
+          (currentTimeRef.current >= 1 && audioEl.error.code === MediaError.MEDIA_ERR_DECODE)) &&
+        retryCurrentStream(true)
       ) {
         return;
       }
-      const packaged = packagedPlaybackRef.current;
       if (packaged) {
         if (packaged.hls) {
           hlsFailedRef.current = true;
@@ -5276,9 +5447,8 @@ export default function BrnsicMusicPage() {
         }
         return;
       }
-      const vid = activeVideoIdRef.current;
       if (vid) fallbackToYouTube(vid, audioEl.currentTime || currentTimeRef.current ||
-        (reconnectingRequest === playRequestIdRef.current ? reconnectPosition : 0));
+        (wasReconnecting ? reconnectPositionRef.current : 0));
       else reportPlaybackFailure("Audio tidak tersedia untuk lagu ini.");
     };
 
@@ -5298,6 +5468,7 @@ export default function BrnsicMusicPage() {
 
     return () => {
       clearBufferTimer();
+      retryCurrentStreamRef.current = null;
       audioEl.removeEventListener("playing", onPlay);
       audioEl.removeEventListener("timeupdate", updateAudioClock);
       audioEl.removeEventListener("seeked", updateAudioClock);
@@ -5316,8 +5487,8 @@ export default function BrnsicMusicPage() {
     const pollInterval = (isMobilePlayerOpen || isZoomed || isDesktop) ? 200 : 750;
     let lastProgressPos = -1;
     let lastProgressAt = Date.now();
+    let smoothPlaybackSince = Date.now();
     let lastProgressReq = playRequestIdRef.current;
-    let stallRecoveredReq = -1;
 
     const timer = setInterval(() => {
       const track = currentTrackRef.current;
@@ -5327,6 +5498,7 @@ export default function BrnsicMusicPage() {
         lastProgressReq = activeReq;
         lastProgressPos = -1;
         lastProgressAt = Date.now();
+        smoothPlaybackSince = Date.now();
       }
       if (playbackModeRef.current === "audio" && nativeAudioRef.current) {
         const audioEl = nativeAudioRef.current;
@@ -5372,6 +5544,7 @@ export default function BrnsicMusicPage() {
                   Math.round(currentTimeRef.current * 1000),
                   roundedDur * 1000
                 );
+                lastNativeSyncAtRef.current = Date.now();
               } catch (e) {}
             }
             setIndonesiaTop50((prev) =>
@@ -5387,6 +5560,23 @@ export default function BrnsicMusicPage() {
             track.duration ||
             210;
 
+          // Keep Android Dynamic Island & MediaSession progress smoothly synced (~every 2s)
+          if (
+            typeof window !== "undefined" &&
+            (window as any).BrnsicNative?.updateNativePlaybackState &&
+            isPlayingRef.current &&
+            Date.now() - lastNativeSyncAtRef.current >= 2000
+          ) {
+            lastNativeSyncAtRef.current = Date.now();
+            try {
+              (window as any).BrnsicNative.updateNativePlaybackState(
+                !audioEl.paused,
+                Math.round(exactSeconds * 1000),
+                Math.round(effectiveDur * 1000)
+              );
+            } catch (e) {}
+          }
+
           // Catch near-EOF silent stop (some browsers stop 0.2s before duration without firing ended)
           if (
             typeof liveDur === "number" &&
@@ -5401,38 +5591,29 @@ export default function BrnsicMusicPage() {
             return;
           }
 
-          // Silent mid-song freeze watchdog: detect stalled progress even when browser doesn't emit stalled/error
+          // Unified silent mid-song freeze watchdog: coordinates with retryCurrentStream so two recoveries never race
           if (!isUserExplicitlyPausedRef.current && isPlayingRef.current && !audioEl.ended) {
             if (Math.abs(exactSeconds - lastProgressPos) >= 0.15) {
               lastProgressPos = exactSeconds;
               lastProgressAt = Date.now();
+              // Reset retry budget after 8s of uninterrupted smooth playback so later network dips can recover too
+              if (
+                retryCountForRequestRef.current > 0 &&
+                Date.now() - smoothPlaybackSince >= 8000
+              ) {
+                retryCountForRequestRef.current = 0;
+              }
             } else if (
-              Date.now() - lastProgressAt >= 12000 &&
+              reconnectingRequestRef.current !== activeReq &&
+              Date.now() - lastProgressAt >= 13000 &&
               Date.now() - lastTrackChangeTimeRef.current > 6000 &&
               navigator.onLine !== false
             ) {
               lastProgressAt = Date.now();
+              smoothPlaybackSince = Date.now();
               const vid = activeVideoIdRef.current;
-              if (stallRecoveredReq !== activeReq && vid) {
-                stallRecoveredReq = activeReq;
-                const resumePos = exactSeconds;
-                audioEl.src = `/api/stream?id=${encodeURIComponent(vid)}&r=${Date.now()}`;
-                const restorePos = () => {
-                  if (activeReq !== playRequestIdRef.current) return;
-                  try {
-                    if (resumePos > 1 && Number.isFinite(audioEl.duration) && resumePos < audioEl.duration - 1) {
-                      audioEl.currentTime = resumePos;
-                    }
-                  } catch {}
-                };
-                audioEl.addEventListener("loadedmetadata", restorePos, { once: true });
-                audioEl.load();
-                audioEl.play().catch(() => {
-                  if (activeReq === playRequestIdRef.current && !isUserExplicitlyPausedRef.current) {
-                    fallbackToYouTube(vid, resumePos);
-                  }
-                });
-              } else if (vid) {
+              const retried = retryCurrentStreamRef.current?.(true) ?? false;
+              if (!retried && vid) {
                 fallbackToYouTube(vid, exactSeconds);
               }
             }
@@ -5507,6 +5688,21 @@ export default function BrnsicMusicPage() {
               (typeof ytPlayerRef.current.getDuration === "function" && ytPlayerRef.current.getDuration()) ||
               track.duration ||
               210;
+
+            if (
+              typeof window !== "undefined" &&
+              (window as any).BrnsicNative?.updateNativePlaybackState &&
+              Date.now() - lastNativeSyncAtRef.current >= 2000
+            ) {
+              lastNativeSyncAtRef.current = Date.now();
+              try {
+                (window as any).BrnsicNative.updateNativePlaybackState(
+                  true,
+                  Math.round(exactSeconds * 1000),
+                  Math.round(effectiveDur * 1000)
+                );
+              } catch (e) {}
+            }
 
             // Automatically log "complete" (+3 taste boost) when listened past 80% duration
             if (
@@ -5619,8 +5815,8 @@ export default function BrnsicMusicPage() {
     }
     if (isPlaying) {
       startBackgroundKeepalive();
-    } else {
-      stopBackgroundKeepalive();
+    } else if (isUserExplicitlyPausedRef.current) {
+      stopBackgroundKeepalive(true);
     }
   }, [isPlaying]);
 
@@ -5655,6 +5851,8 @@ export default function BrnsicMusicPage() {
     hasLoggedCompletionRef.current = false;
     hasTriggeredEndRef.current = true; // Locked until new song actively reaches PLAYING state
     lastTrackChangeTimeRef.current = Date.now();
+    reconnectingRequestRef.current = -1;
+    retryCountForRequestRef.current = 0;
     const currentRequestId = ++playRequestIdRef.current;
 
     const song = normalizeSong(rawSong);
@@ -5681,18 +5879,20 @@ export default function BrnsicMusicPage() {
       if (!packaged) unlockAudioInGesture();
     }
 
-    // Smoothly silence previous track right away so old song never bleeds while resolving new track
-    try {
-      if (
-        nativeAudioRef.current &&
-        !nativeAudioRef.current.paused &&
-        !isUnlockingAudioRef.current &&
-        !(nativeAudioRef.current.src || "").includes("silence.wav")
-      ) {
-        nativeAudioRef.current.pause();
-      }
-      if (youtubeReadyRef.current) ytPlayerRef.current?.pauseVideo?.();
-    } catch (e) {}
+    // Smoothly silence previous track on manual switch; on background auto-next avoid pausing before async lookup so mobile OS retains audio focus
+    if (userInitiated) {
+      try {
+        if (
+          nativeAudioRef.current &&
+          !nativeAudioRef.current.paused &&
+          !isUnlockingAudioRef.current &&
+          !(nativeAudioRef.current.src || "").includes("silence.wav")
+        ) {
+          nativeAudioRef.current.pause();
+        }
+        if (youtubeReadyRef.current) ytPlayerRef.current?.pauseVideo?.();
+      } catch (e) {}
+    }
 
     // Dynamic Learning: Record play in user's on-device taste profile
     recordTasteInteraction(song, "play");
@@ -5818,7 +6018,7 @@ export default function BrnsicMusicPage() {
       }
 
       activeVideoIdRef.current = vid;
-      if (nativeAudioRef.current) {
+      if (nativeAudioRef.current && Date.now() >= streamProxyUnavailableUntilRef.current) {
         playbackModeRef.current = "audio";
         isUnlockingAudioRef.current = false;
         try {
@@ -6244,7 +6444,7 @@ export default function BrnsicMusicPage() {
       isUserExplicitlyPausedRef.current = true;
       isPlayingRef.current = false;
       setIsPlaying(false);
-      stopBackgroundKeepalive();
+      stopBackgroundKeepalive(true);
       try {
         ytPlayerRef.current?.pauseVideo?.();
         if (typeof window !== "undefined" && (window as any).BrnsicNative?.pauseAudio) {
@@ -6879,7 +7079,7 @@ export default function BrnsicMusicPage() {
     nativeAudioRef.current?.pause();
     if (youtubeReadyRef.current) ytPlayerRef.current?.pauseVideo?.();
     if (fromNative) stopWebAudioKeepalive();
-    else stopBackgroundKeepalive();
+    else stopBackgroundKeepalive(true);
     if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused";
   }
 
@@ -7045,6 +7245,8 @@ export default function BrnsicMusicPage() {
 
   const activeLyricIdx = useSyncExternalStore(playbackClock.subscribe, () => {
     if (!isLyricsSynced) return -1;
+    // Skip re-rendering the entire page on mobile/compact screens when lyrics view is not open
+    if (!isZoomed && typeof window !== "undefined" && window.innerWidth < 1024) return -1;
     const time = playbackClock.read();
     for (let index = currentTrack.lyrics.length - 1; index >= 0; index--) {
       if (time >= currentTrack.lyrics[index].time) return index;
@@ -7091,7 +7293,11 @@ export default function BrnsicMusicPage() {
     }, 4000);
   };
 
-  const hasCinemaVideo = showYouTubeFallback && readyYoutubeVideoId !== null && readyYoutubeVideoId === activeVideoIdRef.current;
+  const hasYouTubeVideoReady =
+    showYouTubeFallback &&
+    readyYoutubeVideoId !== null &&
+    readyYoutubeVideoId === activeVideoIdRef.current;
+  const hasCinemaVideo = hasYouTubeVideoReady && !isVideoHidden;
   const cinemaMode = zoomMode === "video-only" && !hasCinemaVideo ? "both" : zoomMode;
   const showCinemaVideo = isZoomed && hasCinemaVideo && cinemaMode !== "lyrics-only";
 
@@ -7165,6 +7371,16 @@ export default function BrnsicMusicPage() {
                   Fokus Video
                 </button>
               )}
+              {hasYouTubeVideoReady && (
+                <button
+                  type="button"
+                  onClick={() => handleToggleVideoHidden(!isVideoHidden)}
+                  aria-pressed={!isVideoHidden}
+                  title={isVideoHidden ? "Tampilkan video YouTube" : "Sembunyikan video (audio tetap berjalan)"}
+                >
+                  {isVideoHidden ? "Tampilkan Video" : "Sembunyikan Video"}
+                </button>
+              )}
             </div>
 
             <button
@@ -7198,23 +7414,39 @@ export default function BrnsicMusicPage() {
 
         <section
           id="brnsic-youtube-fallback"
-          hidden={!showYouTubeFallback || (isZoomed && !showCinemaVideo)}
+          aria-hidden={!showYouTubeFallback || isVideoHidden || (isZoomed && !showCinemaVideo)}
           aria-label="Pemutar YouTube"
-          className={showCinemaVideo ? "brnsic-cinema-video" : "mx-4 mt-4 max-w-md shrink-0 rounded-xl border border-white/15 bg-[#121212] p-3"}
+          className={
+            !showYouTubeFallback || isVideoHidden || (isZoomed && !showCinemaVideo)
+              ? "fixed -left-[9999px] top-0 w-[300px] h-[200px] opacity-0 pointer-events-none overflow-hidden"
+              : showCinemaVideo
+              ? "brnsic-cinema-video"
+              : "mx-4 mt-4 max-w-md shrink-0 rounded-xl border border-white/15 bg-[#121212] p-3"
+          }
         >
-          {!showCinemaVideo && (
+          {!showCinemaVideo && !isVideoHidden && (
             <div className="mb-2 flex items-center justify-between gap-2 text-sm">
               <span className="font-semibold">Pemutar YouTube</span>
-              {activeVideoIdRef.current && (
-                <a
-                  href={`https://www.youtube.com/watch?v=${encodeURIComponent(activeVideoIdRef.current)}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-white/80 underline underline-offset-2"
+              <div className="flex items-center gap-2.5">
+                {activeVideoIdRef.current && (
+                  <a
+                    href={`https://www.youtube.com/watch?v=${encodeURIComponent(activeVideoIdRef.current)}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-xs text-white/75 hover:text-white underline underline-offset-2"
+                  >
+                    Buka di YouTube
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={() => handleToggleVideoHidden(true)}
+                  className="px-2.5 py-1 rounded-full bg-white/10 hover:bg-white/20 text-[11px] font-bold text-white transition cursor-pointer"
+                  title="Sembunyikan video, audio tetap memutar lancar"
                 >
-                  Buka di YouTube
-                </a>
-              )}
+                  Sembunyikan Video
+                </button>
+              </div>
             </div>
           )}
           <div className={showCinemaVideo ? "brnsic-cinema-video-frame" : "[&_iframe]:block [&_iframe]:h-[200px] [&_iframe]:w-full"}>
@@ -7423,6 +7655,22 @@ export default function BrnsicMusicPage() {
 
             {/* Auth Actions Container */}
             <div className="w-full flex flex-col gap-3 mt-6 relative z-10">
+              {isInsideNativeApk && (
+                <button
+                  type="button"
+                  onClick={() => handleGoogleSignIn()}
+                  disabled={isAuthSubmitting}
+                  className="w-full py-3.5 px-5 rounded-full bg-[#1ed760] hover:bg-[#1fdf64] active:scale-95 text-black font-extrabold text-sm flex items-center justify-center gap-2.5 transition shadow-[0_0_28px_rgba(30,215,96,0.35)] cursor-pointer disabled:opacity-50"
+                >
+                  <svg className="w-4 h-4 flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" />
+                    <polyline points="10 17 15 12 10 7" />
+                    <line x1="15" y1="12" x2="3" y2="12" />
+                  </svg>
+                  <span>{isAuthSubmitting ? "Menyambungkan sesi..." : "Lanjutkan Sesi dari Browser"}</span>
+                </button>
+              )}
+
               {/* Primary 1-Click Google Sign In */}
               <button
                 type="button"
@@ -7516,10 +7764,45 @@ export default function BrnsicMusicPage() {
       ) : (
         <>
       {/* ====================================================================
+          0. ADAPTIVE WEB DYNAMIC ISLAND (LAPTOP, DESKTOP & MOBILE WEB)
+          ==================================================================== */}
+      {!isInsideNativeApk &&
+        isDynamicIslandEnabled &&
+        currentUser &&
+        !isZoomed &&
+        !isAuthModalOpen &&
+        !isMobilePlayerOpen &&
+        Boolean(currentTrack?.title) && (
+          <WebDynamicIsland
+            track={currentTrack}
+            isPlaying={isPlaying}
+            isLoading={isLoadingSong}
+            isLiked={likedSongIds.includes(currentTrack.id)}
+            position={islandPosition}
+            playbackClock={playbackClock}
+            duration={getActiveDuration()}
+            fallbackIcon={BRNSIC_APP_ICON_B64}
+            onTogglePlay={togglePlay}
+            onPrev={playPrevSong}
+            onNext={() => playNextSong(true)}
+            onToggleLike={() => toggleLike(currentTrack.id)}
+            onSeek={handleSeekSeconds}
+            onOpenFullscreen={() => setIsZoomed(true)}
+            onChangePosition={handleChangeIslandPosition}
+          />
+        )}
+
+      {/* ====================================================================
           1. TOP HEADER (DESKTOP & IPAD)
           ==================================================================== */}
       <header className="hidden md:flex h-14 items-center justify-between px-3 flex-shrink-0 z-40 bg-black">
-        <div className="flex items-center gap-3.5 flex-1 max-w-[720px]">
+        <div
+          className={`flex items-center gap-3.5 flex-1 transition-[max-width] duration-300 ${
+            !isInsideNativeApk && isDynamicIslandEnabled && islandPosition === "center"
+              ? "max-w-[360px] lg:max-w-[390px] xl:max-w-[430px] 2xl:max-w-[520px]"
+              : "max-w-[720px]"
+          }`}
+        >
           {/* Brnsic Logo & Wordmark (Image 2 & 3 Clean Fix) */}
           <div
             onClick={() => {
@@ -12406,83 +12689,135 @@ export default function BrnsicMusicPage() {
                 <span className="text-white/40 text-[11px] font-semibold">{dislikedTracks.length} lagu &rsaquo;</span>
               </button>
 
-              {/* Dynamic Island Settings Card - EXCLUSIVELY FOR NATIVE ANDROID APK */}
-              {isInsideNativeApk && (
-                <div className="bg-white/5 border border-white/10 rounded-2xl p-3.5 flex flex-col gap-2.5">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <span className="w-2.5 h-2.5 rounded-full bg-[#1ed760] animate-pulse"></span>
-                      <span className="text-xs font-bold text-white">Dynamic Island (Layar Utama)</span>
-                    </div>
-                    <button
-                      onClick={() => handleToggleDynamicIsland(!isDynamicIslandEnabled)}
-                      className={`w-11 h-6 rounded-full p-0.5 transition-colors duration-200 ease-in-out cursor-pointer ${
-                        isDynamicIslandEnabled ? "bg-[#1ed760]" : "bg-white/20"
-                      }`}
-                    >
-                      <div
-                        className={`w-5 h-5 rounded-full transition-transform duration-200 ease-in-out ${
-                          isDynamicIslandEnabled ? "translate-x-5 bg-black" : "translate-x-0 bg-white"
-                        }`}
-                      />
-                    </button>
+              {/* Dynamic Island Settings Card - Adaptive for Android APK & Web/Laptop */}
+              <div className="bg-white/5 border border-white/10 rounded-2xl p-3.5 flex flex-col gap-2.5">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <span className="w-2.5 h-2.5 rounded-full bg-[#1ed760] animate-pulse"></span>
+                    <span className="text-xs font-bold text-white">
+                      {isInsideNativeApk ? "Dynamic Island (Layar Utama)" : "Dynamic Island (Web & Laptop)"}
+                    </span>
                   </div>
+                  <button
+                    onClick={() => handleToggleDynamicIsland(!isDynamicIslandEnabled)}
+                    className={`w-11 h-6 rounded-full p-0.5 transition-colors duration-200 ease-in-out cursor-pointer ${
+                      isDynamicIslandEnabled ? "bg-[#1ed760]" : "bg-white/20"
+                    }`}
+                  >
+                    <div
+                      className={`w-5 h-5 rounded-full transition-transform duration-200 ease-in-out ${
+                        isDynamicIslandEnabled ? "translate-x-5 bg-black" : "translate-x-0 bg-white"
+                      }`}
+                    />
+                  </button>
+                </div>
 
-                  <p className="text-[11px] text-[#b3b3b3] leading-relaxed">
-                    Kapsul mengambang di layar HP saat memutar musik di latar belakang.
-                    Matikan jika HP kamu sudah memiliki Dynamic Island bawaan.
-                  </p>
+                <p className="text-[11px] text-[#b3b3b3] leading-relaxed">
+                  {isInsideNativeApk
+                    ? "Kapsul mengambang di layar HP saat memutar musik di latar belakang. Matikan jika HP kamu sudah memiliki Dynamic Island bawaan."
+                    : "Kapsul kontrol musik adaptif yang otomatis menyesuaikan ukuran layar laptop dan desktop kamu."}
+                </p>
 
-                  {isDynamicIslandEnabled && (
-                    <div className="flex flex-col gap-2 pt-2 border-t border-white/10">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[11px] font-semibold text-white/70">Posisi Kapsul:</span>
+                {isDynamicIslandEnabled && (
+                  <div className="flex flex-col gap-2 pt-2 border-t border-white/10">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold text-white/70">Posisi Kapsul:</span>
+                      {isInsideNativeApk && (
                         <button
                           onClick={handleRestoreDynamicIsland}
                           className="text-[10px] font-bold text-[#1ed760] hover:underline cursor-pointer"
                         >
                           + Tampilkan Kembali
                         </button>
-                      </div>
-
-                      <div className="grid grid-cols-3 gap-1.5">
-                        <button
-                          onClick={() => handleChangeIslandPosition("left")}
-                          className={`py-1.5 px-2 rounded-lg text-[10px] font-bold transition text-center ${
-                            islandPosition === "left"
-                              ? "bg-[#1ed760] text-black shadow-sm"
-                              : "bg-white/10 text-white/80 hover:bg-white/20"
-                          }`}
-                          title="Untuk HP dengan kamera di tengah atau kanan"
-                        >
-                          Kiri Atas
-                        </button>
-                        <button
-                          onClick={() => handleChangeIslandPosition("center")}
-                          className={`py-1.5 px-2 rounded-lg text-[10px] font-bold transition text-center ${
-                            islandPosition === "center"
-                              ? "bg-[#1ed760] text-black shadow-sm"
-                              : "bg-white/10 text-white/80 hover:bg-white/20"
-                          }`}
-                          title="Tengah di bawah kamera punch-hole"
-                        >
-                          Tengah
-                        </button>
-                        <button
-                          onClick={() => handleChangeIslandPosition("right")}
-                          className={`py-1.5 px-2 rounded-lg text-[10px] font-bold transition text-center ${
-                            islandPosition === "right"
-                              ? "bg-[#1ed760] text-black shadow-sm"
-                              : "bg-white/10 text-white/80 hover:bg-white/20"
-                          }`}
-                          title="Untuk HP dengan kamera di kiri"
-                        >
-                          Kanan Atas
-                        </button>
-                      </div>
+                      )}
                     </div>
-                  )}
+
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <button
+                        onClick={() => handleChangeIslandPosition("left")}
+                        className={`py-1.5 px-2 rounded-lg text-[10px] font-bold transition text-center cursor-pointer ${
+                          islandPosition === "left"
+                            ? "bg-[#1ed760] text-black shadow-sm"
+                            : "bg-white/10 text-white/80 hover:bg-white/20"
+                        }`}
+                        title="Posisi kiri atas layar"
+                      >
+                        Kiri Atas
+                      </button>
+                      <button
+                        onClick={() => handleChangeIslandPosition("center")}
+                        className={`py-1.5 px-2 rounded-lg text-[10px] font-bold transition text-center cursor-pointer ${
+                          islandPosition === "center"
+                            ? "bg-[#1ed760] text-black shadow-sm"
+                            : "bg-white/10 text-white/80 hover:bg-white/20"
+                        }`}
+                        title="Posisi tengah atas (menyesuaikan layar)"
+                      >
+                        Tengah
+                      </button>
+                      <button
+                        onClick={() => handleChangeIslandPosition("right")}
+                        className={`py-1.5 px-2 rounded-lg text-[10px] font-bold transition text-center cursor-pointer ${
+                          islandPosition === "right"
+                            ? "bg-[#1ed760] text-black shadow-sm"
+                            : "bg-white/10 text-white/80 hover:bg-white/20"
+                        }`}
+                        title="Posisi kanan atas layar"
+                      >
+                        Kanan Atas
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Video Visibility Toggle Card (Audio-First / Hide Video) */}
+              <div className="bg-white/5 border border-white/10 rounded-2xl p-3.5 flex flex-col gap-2">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <span className={`w-2.5 h-2.5 rounded-full ${isVideoHidden ? "bg-[#1ed760]" : "bg-white/40"}`}></span>
+                    <span className="text-xs font-bold text-white">Sembunyikan Video (Mode Audio)</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleVideoHidden(!isVideoHidden)}
+                    className={`w-11 h-6 rounded-full p-0.5 transition-colors duration-200 ease-in-out cursor-pointer ${
+                      isVideoHidden ? "bg-[#1ed760]" : "bg-white/20"
+                    }`}
+                  >
+                    <div
+                      className={`w-5 h-5 rounded-full transition-transform duration-200 ease-in-out ${
+                        isVideoHidden ? "translate-x-5 bg-black" : "translate-x-0 bg-white"
+                      }`}
+                    />
+                  </button>
                 </div>
+                <p className="text-[11px] text-[#b3b3b3] leading-relaxed">
+                  Menyembunyikan kotak video YouTube &amp; menurunkan kualitas video agar audio lebih lancar tanpa patah-patah.
+                </p>
+              </div>
+
+              {!isInsideNativeApk && currentUser && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsProfileModalOpen(false);
+                    handleOpenApkWithSession();
+                  }}
+                  className="w-full py-3 px-4 rounded-2xl bg-[#1ed760]/12 hover:bg-[#1ed760]/20 text-[#1ed760] font-bold text-xs transition flex items-center justify-between cursor-pointer border border-[#1ed760]/25"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-7 h-7 rounded-full bg-[#1ed760] text-black flex items-center justify-center">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" />
+                        <polyline points="10 17 15 12 10 7" />
+                        <line x1="15" y1="12" x2="3" y2="12" />
+                      </svg>
+                    </div>
+                    <span>Buka APK &amp; Langsung Masuk</span>
+                  </div>
+                  <span className="text-[#1ed760]/80 text-[11px] font-semibold">Otomatis &rsaquo;</span>
+                </button>
               )}
 
               {!isInsideNativeApk && (
@@ -12846,6 +13181,26 @@ export default function BrnsicMusicPage() {
                     </svg>
                     <span>Download APK</span>
                   </a>
+
+                  {currentUser && !isInsideNativeApk && (
+                    <div className="pt-1 flex flex-col gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleOpenApkWithSession}
+                        className="w-full py-3 px-4 rounded-full bg-white/10 hover:bg-white/15 border border-white/15 text-white font-bold text-xs transition flex items-center justify-center gap-2 cursor-pointer"
+                      >
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" />
+                          <polyline points="10 17 15 12 10 7" />
+                          <line x1="15" y1="12" x2="3" y2="12" />
+                        </svg>
+                        <span>Sudah Terpasang? Buka &amp; Masuk Otomatis</span>
+                      </button>
+                      <p className="text-[10.5px] text-white/45 leading-snug">
+                        Akun <span className="text-white/75">{currentUser.email}</span> langsung tersambung ke APK tanpa login ulang.
+                      </p>
+                    </div>
+                  )}
 
                   <button
                     onClick={() => setIsInstallModalOpen(false)}

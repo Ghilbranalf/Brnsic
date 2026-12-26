@@ -27,6 +27,13 @@ type CapturableAudio = HTMLAudioElement & {
 };
 
 export function createCinemaBeat(element: HTMLAudioElement) {
+  if (typeof window !== "undefined") {
+    const ua = typeof navigator !== "undefined" ? navigator.userAgent || "" : "";
+    const hasNativeBridge = Boolean((window as unknown as { BrnsicNative?: unknown }).BrnsicNative);
+    if (/Android|iPhone|iPad|iPod|Mobile|BrnsicNative/i.test(ua) || hasNativeBridge) {
+      return null;
+    }
+  }
   const audio = element as CapturableAudio;
   const capture = audio.captureStream ?? audio.mozCaptureStream;
   if (!capture || typeof AudioContext === "undefined") return null;

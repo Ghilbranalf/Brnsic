@@ -155,6 +155,7 @@ public class MainActivity extends BridgeActivity {
             try {
                 Intent intent = new Intent(MainActivity.this, BackgroundAudioService.class);
                 intent.setAction(BackgroundAudioService.ACTION_PAUSE);
+                intent.putExtra(BackgroundAudioService.EXTRA_FROM_WEB, true);
                 startService(intent);
             } catch (Exception ignored) {}
         }
@@ -164,6 +165,7 @@ public class MainActivity extends BridgeActivity {
             try {
                 Intent intent = new Intent(MainActivity.this, BackgroundAudioService.class);
                 intent.setAction(BackgroundAudioService.ACTION_RESUME);
+                intent.putExtra(BackgroundAudioService.EXTRA_FROM_WEB, true);
                 startService(intent);
             } catch (Exception ignored) {}
         }
@@ -174,6 +176,7 @@ public class MainActivity extends BridgeActivity {
                 Intent intent = new Intent(MainActivity.this, BackgroundAudioService.class);
                 intent.setAction(BackgroundAudioService.ACTION_SEEK);
                 intent.putExtra(BackgroundAudioService.EXTRA_POSITION, positionMs);
+                intent.putExtra(BackgroundAudioService.EXTRA_FROM_WEB, true);
                 startService(intent);
             } catch (Exception ignored) {}
         }
@@ -361,6 +364,27 @@ public class MainActivity extends BridgeActivity {
                         startActivity(intent);
                     }
                 } catch (Exception ignored) {}
+            }
+        }
+
+        @JavascriptInterface
+        public String consumePendingAuth() {
+            try {
+                android.content.SharedPreferences prefs = getSharedPreferences("brnsic_pending_auth", Context.MODE_PRIVATE);
+                String token = prefs.getString("token", "");
+                String user = prefs.getString("user", "");
+                if (token == null || token.isEmpty()) {
+                    return "";
+                }
+                prefs.edit().clear().apply();
+                org.json.JSONObject obj = new org.json.JSONObject();
+                obj.put("token", token);
+                if (user != null && !user.isEmpty()) {
+                    obj.put("user", user);
+                }
+                return obj.toString();
+            } catch (Exception ignored) {
+                return "";
             }
         }
 
@@ -656,20 +680,33 @@ public class MainActivity extends BridgeActivity {
                 if ("brnsic".equals(uri.getScheme())) {
                     final String token = uri.getQueryParameter("token");
                     final String user = uri.getQueryParameter("user");
-                    if (token != null && !token.isEmpty() && bridge != null && bridge.getWebView() != null) {
-                        bridge.getWebView().post(new Runnable() {
-                            @Override
-                            public void run() {
-                                String userParam = user != null ? "'" + user.replace("'", "\\'") + "'" : "null";
-                                String script = "(function(){ " +
-                                    "try { localStorage.setItem('brnsic_auth_token', '" + token + "'); } catch(e){} " +
-                                    (user != null ? "try { localStorage.setItem('brnsic_user_profile', decodeURIComponent('" + user.replace("'", "\\'") + "')); } catch(e){} " : "") +
-                                    "if (window.__handleNativeAuthToken) { window.__handleNativeAuthToken('" + token + "', " + userParam + "); } else { window.location.replace('/?login_success=true&token=" + token + "'); } " +
-                                    "})();";
-                                bridge.getWebView().evaluateJavascript(script, null);
-                                bridge.getWebView().clearHistory();
-                            }
-                        });
+                    if (token != null && !token.isEmpty()) {
+                        // Persist token first so cold-start WebView never loses it before page finishes loading
+                        try {
+                            android.content.SharedPreferences prefs = getSharedPreferences("brnsic_pending_auth", Context.MODE_PRIVATE);
+                            prefs.edit()
+                                .putString("token", token)
+                                .putString("user", user != null ? user : "")
+                                .apply();
+                        } catch (Exception ignored) {}
+
+                        if (bridge != null && bridge.getWebView() != null) {
+                            bridge.getWebView().post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    String safeToken = token.replace("\\", "\\\\").replace("'", "\\'");
+                                    String userParam = user != null ? "'" + user.replace("\\", "\\\\").replace("'", "\\'") + "'" : "null";
+                                    String script = "(function(){ " +
+                                        "if (window.__handleNativeAuthToken) { " +
+                                        "  try { localStorage.setItem('brnsic_auth_token', '" + safeToken + "'); } catch(e){} " +
+                                        (user != null ? "  try { localStorage.setItem('brnsic_user_profile', decodeURIComponent('" + user.replace("\\", "\\\\").replace("'", "\\'") + "')); } catch(e){} " : "") +
+                                        "  window.__handleNativeAuthToken('" + safeToken + "', " + userParam + "); " +
+                                        "  try { window.BrnsicNative && window.BrnsicNative.consumePendingAuth && window.BrnsicNative.consumePendingAuth(); } catch(e){} " +
+                                        "} })();";
+                                    bridge.getWebView().evaluateJavascript(script, null);
+                                }
+                            });
+                        }
                     }
                 }
             }

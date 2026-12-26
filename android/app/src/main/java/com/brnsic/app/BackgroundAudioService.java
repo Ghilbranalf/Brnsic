@@ -56,6 +56,7 @@ public class BackgroundAudioService extends Service implements
     public static final String EXTRA_VOLUME = "extra_volume";
     public static final String EXTRA_COVER = "extra_cover";
     public static final String EXTRA_IS_PLAYING = "extra_is_playing";
+    public static final String EXTRA_FROM_WEB = "extra_from_web";
 
     private MediaPlayer mediaPlayer;
     private WifiManager.WifiLock wifiLock;
@@ -72,6 +73,7 @@ public class BackgroundAudioService extends Service implements
     private long currentDurationMs = 210000;
     private long currentPositionMs = 0;
     private boolean isPlaybackActive = false;
+    private boolean isPlayingKeepaliveSilence = false;
     private int seekOnPrepared = 0;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -154,11 +156,11 @@ public class BackgroundAudioService extends Service implements
     private void refreshOverlayState() {
         if (dynamicIslandOverlay == null) return;
         boolean hasTrack = currentTitle != null && !currentTitle.trim().isEmpty();
-        // Keep Dynamic Island visible on background even when paused ("hanya hilang ketika close apk")
+        // Show Dynamic Island cleanly while app is in background; hide when app is in foreground so it never covers in-app header
         if (hasTrack && !isAppInForeground && DynamicIslandOverlay.canDrawOverlay(this)) {
             dynamicIslandOverlay.show();
             dynamicIslandOverlay.update(currentCoverBitmap, currentTitle, currentArtist, isPlaybackActive, currentPositionMs, currentDurationMs);
-        } else if (!hasTrack) {
+        } else {
             dynamicIslandOverlay.hide();
         }
     }
@@ -263,6 +265,8 @@ public class BackgroundAudioService extends Service implements
             }
 
             String action = intent.getAction();
+            boolean fromWeb = intent.getBooleanExtra(EXTRA_FROM_WEB, false);
+
             if (ACTION_STOP.equals(action)) {
                 stopPlayback();
                 return START_NOT_STICKY;
@@ -285,13 +289,17 @@ public class BackgroundAudioService extends Service implements
 
             if (ACTION_PAUSE.equals(action)) {
                 pausePlayback();
-                MainActivity.notifyPlaybackState(false);
+                if (!fromWeb) {
+                    MainActivity.notifyPlaybackState(false);
+                }
                 return START_STICKY;
             }
 
             if (ACTION_RESUME.equals(action)) {
                 resumePlayback();
-                MainActivity.notifyPlaybackState(true);
+                if (!fromWeb) {
+                    MainActivity.notifyPlaybackState(true);
+                }
                 return START_STICKY;
             }
 
@@ -303,18 +311,27 @@ public class BackgroundAudioService extends Service implements
                 if (dynamicIslandOverlay != null) {
                     dynamicIslandOverlay.update(currentCoverBitmap, currentTitle, currentArtist, isPlaybackActive, currentPositionMs, currentDurationMs);
                 }
+                if (!fromWeb) {
+                    MainActivity.notifySeekTo(pos / 1000);
+                }
                 return START_STICKY;
             }
 
             if (ACTION_UPDATE_STATE.equals(action)) {
+                boolean prevPlaying = isPlaybackActive;
+                long prevDuration = currentDurationMs;
                 isPlaybackActive = intent.getBooleanExtra(EXTRA_IS_PLAYING, isPlaybackActive);
                 int pos = intent.getIntExtra(EXTRA_POSITION, (int) currentPositionMs);
                 int dur = intent.getIntExtra(EXTRA_DURATION, (int) currentDurationMs);
                 if (dur > 0) currentDurationMs = dur;
                 currentPositionMs = pos;
-                updateMediaMetadata();
+                if (prevDuration != currentDurationMs) {
+                    updateMediaMetadata();
+                }
                 updatePlaybackState(isPlaybackActive, currentPositionMs);
-                startForegroundNotification(currentTitle, currentArtist, isPlaybackActive);
+                if (prevPlaying != isPlaybackActive) {
+                    startForegroundNotification(currentTitle, currentArtist, isPlaybackActive);
+                }
                 if (dynamicIslandOverlay != null) {
                     dynamicIslandOverlay.update(currentCoverBitmap, currentTitle, currentArtist, isPlaybackActive, currentPositionMs, currentDurationMs);
                 }
@@ -350,6 +367,7 @@ public class BackgroundAudioService extends Service implements
                 updateMediaMetadata();
                 updatePlaybackState(true, currentPositionMs);
                 startForegroundNotification(currentTitle, currentArtist, true);
+                refreshOverlayState();
 
                 playAudioSource(url, positionMs);
             }
@@ -447,17 +465,22 @@ public class BackgroundAudioService extends Service implements
                 wifiLock.acquire();
             }
 
-            android.media.AudioManager audioManager = (android.media.AudioManager) getSystemService(Context.AUDIO_SERVICE);
-            if (audioManager != null) {
-                audioManager.requestAudioFocus(null, android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.AUDIOFOCUS_GAIN);
-            }
-
             if (url != null && url.startsWith("http")) {
+                isPlayingKeepaliveSilence = false;
+                android.media.AudioManager audioManager = (android.media.AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                if (audioManager != null) {
+                    audioManager.requestAudioFocus(null, android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.AUDIOFOCUS_GAIN);
+                }
                 seekOnPrepared = positionMs;
                 mediaPlayer.reset();
                 mediaPlayer.setDataSource(getApplicationContext(), Uri.parse(url));
                 mediaPlayer.prepareAsync();
             } else {
+                // Silent keepalive mode: WebView already holds AudioFocus for real music.
+                // NEVER request AUDIOFOCUS_GAIN here or Chromium WebView will pause playback!
+                if (isPlayingKeepaliveSilence && mediaPlayer != null && mediaPlayer.isPlaying()) {
+                    return;
+                }
                 playFallbackAudio();
             }
         } catch (Exception e) {
@@ -468,16 +491,23 @@ public class BackgroundAudioService extends Service implements
     private void playFallbackAudio() {
         try {
             initMediaPlayer();
+            if (isPlayingKeepaliveSilence && mediaPlayer != null && mediaPlayer.isPlaying()) {
+                return;
+            }
             mediaPlayer.reset();
             AssetFileDescriptor afd = getResources().openRawResourceFd(R.raw.silence);
             if (afd != null) {
                 mediaPlayer.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
                 afd.close();
                 mediaPlayer.setLooping(true);
+                mediaPlayer.setVolume(0.01f, 0.01f);
                 mediaPlayer.prepare();
                 mediaPlayer.start();
+                isPlayingKeepaliveSilence = true;
             }
-        } catch (Exception ignored) {}
+        } catch (Exception ignored) {
+            isPlayingKeepaliveSilence = false;
+        }
     }
 
     private void pausePlayback() {
@@ -509,7 +539,7 @@ public class BackgroundAudioService extends Service implements
     private void seekPlayback(int positionMs) {
         try {
             currentPositionMs = positionMs;
-            if (mediaPlayer != null) {
+            if (mediaPlayer != null && !isPlayingKeepaliveSilence) {
                 mediaPlayer.seekTo(positionMs);
             }
         } catch (Exception ignored) {}
@@ -517,7 +547,7 @@ public class BackgroundAudioService extends Service implements
 
     private void setVolumePlayback(float vol) {
         try {
-            if (mediaPlayer != null) {
+            if (mediaPlayer != null && !isPlayingKeepaliveSilence) {
                 float clamped = Math.max(0.0f, Math.min(1.0f, vol));
                 mediaPlayer.setVolume(clamped, clamped);
             }
@@ -527,6 +557,7 @@ public class BackgroundAudioService extends Service implements
     private void stopPlayback() {
         try {
             isPlaybackActive = false;
+            isPlayingKeepaliveSilence = false;
             updatePlaybackState(false, currentPositionMs);
             if (mediaPlayer != null) {
                 if (mediaPlayer.isPlaying()) {

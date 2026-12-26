@@ -15,7 +15,25 @@ interface CachedStreamInfo {
 }
 
 const STREAM_CACHE_TTL_MS = 45 * 60 * 1000; // 45m: prevents stale/expired googlevideo URLs dropping mid-song
-const MAX_RANGE_CHUNK_BYTES = 2621440; // 2.5 MB per Range chunk (fewer mid-song chunk fetches, safely under Vercel 4.5MB limit)
+const MAX_RANGE_CHUNK_BYTES = 4194304; // 4.0 MB per Range chunk: fits most 3-4m 128kbps AAC songs in 1 request while staying under Vercel 4.5MB limit
+const EXTRACT_TIMEOUT_MS = 12000;
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return new Promise<T>((resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
+    promise.then(
+      (value) => {
+        if (timer) clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        if (timer) clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
 
 let ytdlInstance: Ytdl | null = null;
 function getYtdl(): Ytdl {
@@ -50,36 +68,48 @@ async function resolveStreamInfo(videoId: string, forceRefresh = false): Promise
     if (cached && cached.expires > Date.now()) {
       return cached;
     }
+    const existingPromise = inflightExtractions.get(videoId);
+    if (existingPromise) {
+      return existingPromise;
+    }
   } else {
     streamCache.delete(videoId);
+    inflightExtractions.delete(videoId);
   }
 
-  const existingPromise = inflightExtractions.get(videoId);
-  if (existingPromise) {
-    return existingPromise;
-  }
-
-  const task = (async (): Promise<CachedStreamInfo | null> => {
+  let task!: Promise<CachedStreamInfo | null>;
+  task = (async (): Promise<CachedStreamInfo | null> => {
     try {
       const ytdl = getYtdl();
-      const info = await ytdl.getInfo(`https://www.youtube.com/watch?v=${videoId}`);
+      const info = await withTimeout(
+        ytdl.getInfo(`https://www.youtube.com/watch?v=${videoId}`),
+        EXTRACT_TIMEOUT_MS,
+        "ytdl.getInfo"
+      );
 
       const audioOnly = (info.formats || []).filter(
         (f: any) => f.hasAudio && !f.hasVideo && f.url
       );
 
-      // Prefer highest-bitrate audio/mp4 (itag 140 = 128kbps AAC-LC, 100% native on iOS Safari, Chrome & Android!)
+      // Deterministic format selection: prefer itag 140 (128kbps AAC-LC, universal iOS/Android/Chrome)
+      // with stable tie-breaking so different serverless instances select identical byte sizes.
       const mp4Formats = audioOnly
         .filter((f: any) => (f.mimeType || "").toLowerCase().includes("mp4"))
         .sort((a: any, b: any) => {
           if (a.itag === 140 && b.itag !== 140) return -1;
           if (b.itag === 140 && a.itag !== 140) return 1;
-          return (b.bitrate || 0) - (a.bitrate || 0);
+          const bitDiff = (b.bitrate || 0) - (a.bitrate || 0);
+          if (bitDiff !== 0) return bitDiff;
+          return (a.itag || 9999) - (b.itag || 9999);
         });
 
       let chosen = mp4Formats[0];
       if (!chosen && audioOnly.length > 0) {
-        chosen = [...audioOnly].sort((a: any, b: any) => (b.bitrate || 0) - (a.bitrate || 0))[0];
+        chosen = [...audioOnly].sort((a: any, b: any) => {
+          const bitDiff = (b.bitrate || 0) - (a.bitrate || 0);
+          if (bitDiff !== 0) return bitDiff;
+          return (a.itag || 9999) - (b.itag || 9999);
+        })[0];
       }
       if (!chosen) {
         const anyAudio = (info.formats || []).filter((f: any) => f.hasAudio && f.url);
@@ -92,13 +122,16 @@ async function resolveStreamInfo(videoId: string, forceRefresh = false): Promise
 
       let contentLength = parseInt(String(chosen.contentLength || "0"), 10) || 0;
       if (contentLength <= 0) {
+        const probeController = new AbortController();
+        const probeTimer = setTimeout(() => probeController.abort(), 6000);
         try {
           const probe = await fetch(chosen.url, {
             method: "GET",
             headers: {
               Range: "bytes=0-0",
               "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15"
-            }
+            },
+            signal: probeController.signal
           });
           const cr = probe.headers.get("content-range") || "";
           const totalMatch = cr.match(/\/(\d+)$/);
@@ -106,7 +139,10 @@ async function resolveStreamInfo(videoId: string, forceRefresh = false): Promise
             contentLength = parseInt(totalMatch[1], 10) || 0;
           }
           await probe.body?.cancel?.().catch(() => {});
-        } catch {}
+        } catch {
+        } finally {
+          clearTimeout(probeTimer);
+        }
       }
 
       const entry: CachedStreamInfo = {
@@ -129,7 +165,9 @@ async function resolveStreamInfo(videoId: string, forceRefresh = false): Promise
       console.error("Stream extraction error:", videoId, err);
       return null;
     } finally {
-      inflightExtractions.delete(videoId);
+      if (inflightExtractions.get(videoId) === task) {
+        inflightExtractions.delete(videoId);
+      }
     }
   })();
 
@@ -152,7 +190,8 @@ export async function HEAD(req: NextRequest) {
   const headers = new Headers({
     "Content-Type": info.mimeType,
     "Accept-Ranges": "bytes",
-    "Cache-Control": "private, max-age=1800"
+    "Cache-Control": "private, max-age=1800",
+    Vary: "Range"
   });
   if (info.contentLength > 0) {
     headers.set("Content-Length", String(info.contentLength));
@@ -165,12 +204,13 @@ export async function GET(req: NextRequest) {
   const videoId = (searchParams.get("id") || searchParams.get("videoId") || "").trim();
   const format = searchParams.get("format") || "";
   const prefetch = searchParams.get("prefetch") || "";
+  const forceRefresh = searchParams.get("refresh") === "1";
 
   if (!videoId || videoId.length < 5) {
     return NextResponse.json({ error: "Missing or invalid videoId" }, { status: 400 });
   }
 
-  let info = await resolveStreamInfo(videoId);
+  let info = await resolveStreamInfo(videoId, forceRefresh);
   if (!info) {
     return NextResponse.json(
       { error: "No streamable audio found for this track" },
@@ -190,7 +230,6 @@ export async function GET(req: NextRequest) {
   }
 
   const rangeHeader = req.headers.get("range");
-  const totalSize = info.contentLength;
 
   const fetchUpstreamRange = async (streamInfo: CachedStreamInfo) => {
     const upstreamHeaders: Record<string, string> = {
@@ -198,8 +237,12 @@ export async function GET(req: NextRequest) {
     };
 
     let start = 0;
-    let end = streamInfo.contentLength > 0 ? Math.min(streamInfo.contentLength - 1, MAX_RANGE_CHUNK_BYTES - 1) : MAX_RANGE_CHUNK_BYTES - 1;
+    let end =
+      streamInfo.contentLength > 0
+        ? Math.min(streamInfo.contentLength - 1, MAX_RANGE_CHUNK_BYTES - 1)
+        : MAX_RANGE_CHUNK_BYTES - 1;
     let isPartial = false;
+    let outOfBounds = false;
 
     if (rangeHeader) {
       const m = rangeHeader.match(/bytes=(\d*)-(\d*)/i);
@@ -207,26 +250,39 @@ export async function GET(req: NextRequest) {
         isPartial = true;
         start = m[1] ? parseInt(m[1], 10) : 0;
         if (streamInfo.contentLength > 0 && start >= streamInfo.contentLength) {
-          start = Math.max(0, streamInfo.contentLength - 1);
-        }
-        const requestedEnd = m[2] ? parseInt(m[2], 10) : NaN;
-        if (!isNaN(requestedEnd)) {
-          end = Math.min(requestedEnd, start + MAX_RANGE_CHUNK_BYTES - 1);
+          outOfBounds = true;
         } else {
-          end = start + MAX_RANGE_CHUNK_BYTES - 1;
+          const requestedEnd = m[2] ? parseInt(m[2], 10) : NaN;
+          if (!isNaN(requestedEnd)) {
+            end = Math.min(requestedEnd, start + MAX_RANGE_CHUNK_BYTES - 1);
+          } else {
+            end = start + MAX_RANGE_CHUNK_BYTES - 1;
+          }
+          if (streamInfo.contentLength > 0) {
+            end = Math.min(end, streamInfo.contentLength - 1);
+          }
+          if (end < start) {
+            end = start;
+          }
+          upstreamHeaders["Range"] = `bytes=${start}-${end}`;
         }
-        if (streamInfo.contentLength > 0) {
-          end = Math.min(end, streamInfo.contentLength - 1);
-        }
-        if (end < start) {
-          end = start;
-        }
-        upstreamHeaders["Range"] = `bytes=${start}-${end}`;
       }
     } else if (streamInfo.contentLength > MAX_RANGE_CHUNK_BYTES) {
-      // Even without explicit Range header, stream initial chunk cleanly as 206 so Safari/Chrome can seek and stay under serverless limits
+      // Keep non-Range requests safely under Vercel serverless response limits
       isPartial = true;
       upstreamHeaders["Range"] = `bytes=0-${MAX_RANGE_CHUNK_BYTES - 1}`;
+    }
+
+    if (outOfBounds) {
+      return {
+        upstreamRes: new Response(null, {
+          status: 416,
+          headers: { "Content-Range": `bytes */${streamInfo.contentLength}` }
+        }),
+        start,
+        end,
+        isPartial: true
+      };
     }
 
     const controller = new AbortController();
@@ -246,7 +302,19 @@ export async function GET(req: NextRequest) {
   };
 
   try {
-    let { upstreamRes, start, end, isPartial } = await fetchUpstreamRange(info);
+    let result: { upstreamRes: Response; start: number; end: number; isPartial: boolean };
+    try {
+      result = await fetchUpstreamRange(info);
+    } catch {
+      const refreshed = await resolveStreamInfo(videoId, true);
+      if (!refreshed) {
+        return NextResponse.json({ error: "Failed to refresh audio stream" }, { status: 502 });
+      }
+      info = refreshed;
+      result = await fetchUpstreamRange(info);
+    }
+
+    let { upstreamRes, start, end } = result;
 
     // If cached googlevideo URL expired (403/410), range drifted across serverless instances (416), or transient 5xx, refresh once and retry seamlessly
     if (
@@ -261,10 +329,20 @@ export async function GET(req: NextRequest) {
         return NextResponse.json({ error: "Failed to refresh audio stream" }, { status: 502 });
       }
       info = refreshed;
-      ({ upstreamRes, start, end, isPartial } = await fetchUpstreamRange(info));
+      ({ upstreamRes, start, end } = await fetchUpstreamRange(info));
+    }
+
+    if (upstreamRes.status === 416) {
+      await upstreamRes.body?.cancel?.().catch(() => {});
+      const headers = new Headers({ "Accept-Ranges": "bytes", Vary: "Range" });
+      if (info.contentLength > 0) {
+        headers.set("Content-Range", `bytes */${info.contentLength}`);
+      }
+      return new NextResponse(null, { status: 416, headers });
     }
 
     if (!upstreamRes.ok && upstreamRes.status !== 206) {
+      await upstreamRes.body?.cancel?.().catch(() => {});
       return NextResponse.json(
         { error: `Upstream audio error (${upstreamRes.status})` },
         { status: 502 }
@@ -275,16 +353,19 @@ export async function GET(req: NextRequest) {
     resHeaders.set("Content-Type", info.mimeType);
     resHeaders.set("Accept-Ranges", "bytes");
     resHeaders.set("Cache-Control", "private, max-age=1800");
+    resHeaders.set("Vary", "Range");
     resHeaders.set("X-Content-Type-Options", "nosniff");
 
     const upstreamContentRange = upstreamRes.headers.get("content-range");
     const upstreamContentLength = upstreamRes.headers.get("content-length");
+    const latestTotalSize = info.contentLength;
 
-    if (upstreamRes.status === 206 || isPartial) {
+    // Only emit HTTP 206 if upstream genuinely returned 206 Partial Content; never wrap a byte-0 200 body as a mid-file 206!
+    if (upstreamRes.status === 206) {
       if (upstreamContentRange) {
         resHeaders.set("Content-Range", upstreamContentRange);
-      } else if (totalSize > 0) {
-        resHeaders.set("Content-Range", `bytes ${start}-${end}/${totalSize}`);
+      } else if (latestTotalSize > 0) {
+        resHeaders.set("Content-Range", `bytes ${start}-${end}/${latestTotalSize}`);
       }
       if (upstreamContentLength) {
         resHeaders.set("Content-Length", upstreamContentLength);

@@ -1,7 +1,7 @@
 // Brnsic PWA Service Worker v4.1 (Instant Live OTA Updates & Bulletproof Offline Fallback)
 // Provides offline media fallback, prevents TypeError Response conversion, and instant asset cache invalidation
 
-const CACHE_NAME = "brnsic-cache-v4.2";
+const CACHE_NAME = "brnsic-cache-v4.3";
 const STATIC_ASSETS = [
   "/",
   "/manifest.json",
@@ -41,10 +41,15 @@ self.addEventListener("activate", (event) => {
 });
 
 self.addEventListener("fetch", (event) => {
-  // Pass non-GET and API or external audio streaming requests directly to network
+  // Pass non-GET, byte-range media requests, and API/audio streaming requests directly to network
   if (
     event.request.method !== "GET" ||
+    event.request.headers.has("range") ||
     event.request.url.includes("/api/") ||
+    event.request.url.endsWith(".m4a") ||
+    event.request.url.endsWith(".mp4") ||
+    event.request.url.endsWith(".mp3") ||
+    event.request.url.endsWith(".m3u8") ||
     event.request.url.includes("youtube.com") ||
     event.request.url.includes("googlevideo.com") ||
     event.request.url.includes("ytimg.com")

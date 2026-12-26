@@ -9,11 +9,15 @@ import android.graphics.Color;
 import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
+import android.graphics.drawable.ClipDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -21,6 +25,8 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.view.WindowManager;
+import android.view.animation.DecelerateInterpolator;
+import android.view.animation.OvershootInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -52,6 +58,7 @@ public class DynamicIslandOverlay {
     private SeekBar expandedSeekBar;
     private TextView expandedTimeCurrent;
     private TextView expandedTimeDuration;
+    private ImageView expandedLike;
     private ImageView expandedPrev;
     private ImageView expandedPlayPause;
     private ImageView expandedNext;
@@ -156,17 +163,26 @@ public class DynamicIslandOverlay {
             isAdded = true;
 
             applyDataToViews();
+
+            // Smooth spring entrance
+            View activeView = isExpanded ? expandedCard : collapsedPill;
+            if (activeView != null) {
+                activeView.setAlpha(0f);
+                activeView.setScaleX(0.86f);
+                activeView.setScaleY(0.86f);
+                activeView.animate()
+                        .alpha(1f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(220)
+                        .setInterpolator(new OvershootInterpolator(0.75f))
+                        .start();
+            }
         } catch (Exception ignored) {}
     }
 
     private void applyPositionConfigInternal() {
         if (layoutParams == null) return;
-
-        int statusBarHeight = dpToPx(32);
-        int resId = context.getResources().getIdentifier("status_bar_height", "dimen", "android");
-        if (resId > 0) {
-            statusBarHeight = context.getResources().getDimensionPixelSize(resId);
-        }
 
         String position = prefs.getString("overlay_position", "center");
         int offsetYExtra = prefs.getInt("overlay_offset_y", 0);
@@ -174,12 +190,16 @@ public class DynamicIslandOverlay {
         // Position high in the status bar / camera punch-hole zone like iOS Dynamic Island
         int safeTopY = dpToPx(6) + offsetYExtra;
 
-        if ("left".equals(position)) {
+        if (isExpanded) {
+            // Always center expanded luxury card horizontally so it never clips off narrow/wide screens
+            layoutParams.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+            layoutParams.x = 0;
+        } else if ("left".equals(position)) {
             layoutParams.gravity = Gravity.TOP | Gravity.START;
-            layoutParams.x = dpToPx(16);
+            layoutParams.x = dpToPx(14);
         } else if ("right".equals(position)) {
             layoutParams.gravity = Gravity.TOP | Gravity.END;
-            layoutParams.x = dpToPx(16);
+            layoutParams.x = dpToPx(14);
         } else {
             layoutParams.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
             layoutParams.x = 0;
@@ -206,6 +226,9 @@ public class DynamicIslandOverlay {
             wm.removeView(containerView);
             activeWindowManager = null;
             isAdded = false;
+            isExpanded = false;
+            if (collapsedPill != null) collapsedPill.setVisibility(View.VISIBLE);
+            if (expandedCard != null) expandedCard.setVisibility(View.GONE);
         } catch (Exception ignored) {
             isAdded = false;
             activeWindowManager = null;
@@ -235,6 +258,9 @@ public class DynamicIslandOverlay {
         if (title != null && !title.equals(this.currentTitle)) {
             // Auto restore when new song plays so user always gets the pill
             this.isDismissed = false;
+            if (expandedLike != null) {
+                expandedLike.setColorFilter(Color.parseColor("#CCCCCC"));
+            }
         }
 
         this.currentCover = cover;
@@ -248,7 +274,7 @@ public class DynamicIslandOverlay {
 
         if (isPlaying && isExpanded) {
             progressHandler.removeCallbacks(progressUpdater);
-            progressHandler.post(progressUpdater);
+            progressHandler.postDelayed(progressUpdater, 1000);
         } else {
             progressHandler.removeCallbacks(progressUpdater);
         }
@@ -282,12 +308,39 @@ public class DynamicIslandOverlay {
         }
 
         if (collapsedPill != null) {
+            collapsedPill.animate().cancel();
             collapsedPill.setVisibility(expanded ? View.GONE : View.VISIBLE);
+            if (!expanded) {
+                collapsedPill.setAlpha(0.35f);
+                collapsedPill.setScaleX(1.14f);
+                collapsedPill.setScaleY(1.14f);
+                collapsedPill.animate()
+                        .alpha(1f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(210)
+                        .setInterpolator(new DecelerateInterpolator(1.6f))
+                        .start();
+            }
         }
         if (expandedCard != null) {
+            expandedCard.animate().cancel();
             expandedCard.setVisibility(expanded ? View.VISIBLE : View.GONE);
+            if (expanded) {
+                expandedCard.setAlpha(0.25f);
+                expandedCard.setScaleX(0.84f);
+                expandedCard.setScaleY(0.82f);
+                expandedCard.animate()
+                        .alpha(1f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(250)
+                        .setInterpolator(new OvershootInterpolator(0.7f))
+                        .start();
+            }
         }
 
+        applyPositionConfigInternal();
         applyDataToViews();
 
         if (isAdded && layoutParams != null) {
@@ -299,7 +352,7 @@ public class DynamicIslandOverlay {
 
         if (expanded && isPlaying) {
             progressHandler.removeCallbacks(progressUpdater);
-            progressHandler.post(progressUpdater);
+            progressHandler.postDelayed(progressUpdater, 1000);
         } else {
             progressHandler.removeCallbacks(progressUpdater);
         }
@@ -318,14 +371,15 @@ public class DynamicIslandOverlay {
         if (expandedCover != null && currentCover != null) {
             expandedCover.setImageBitmap(currentCover);
         }
-        if (expandedTitle != null) {
+        if (expandedTitle != null && !currentTitle.equals(expandedTitle.getText().toString())) {
             expandedTitle.setText(currentTitle);
+            expandedTitle.setSelected(true);
         }
-        if (expandedArtist != null) {
+        if (expandedArtist != null && !currentArtist.equals(expandedArtist.getText().toString())) {
             expandedArtist.setText(currentArtist);
         }
         if (expandedPlayPause != null) {
-            expandedPlayPause.setImageResource(isPlaying ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play);
+            expandedPlayPause.setImageResource(isPlaying ? R.drawable.ic_pause : R.drawable.ic_play);
         }
         if (expandedWave != null) {
             expandedWave.setPlaying(isPlaying);
@@ -353,7 +407,7 @@ public class DynamicIslandOverlay {
     private String formatTime(long seconds) {
         long m = seconds / 60;
         long s = seconds % 60;
-        return String.format("%02d:%02d", m, s);
+        return String.format("%d:%02d", m, s);
     }
 
     private void buildViews() {
@@ -364,10 +418,15 @@ public class DynamicIslandOverlay {
         collapsedPill.setVisibility(isExpanded ? View.GONE : View.VISIBLE);
         containerView.addView(collapsedPill);
 
-        // 2. EXPANDED LUXURY CARD (Full controls, seekbar, close button, collapse gestures)
+        // 2. EXPANDED LUXURY CARD (Full controls, AMOLED seekbar, like button, collapse gestures)
         expandedCard = buildExpandedCard();
         expandedCard.setVisibility(isExpanded ? View.VISIBLE : View.GONE);
         containerView.addView(expandedCard);
+    }
+
+    private int getScreenWidthPx() {
+        DisplayMetrics dm = context.getResources().getDisplayMetrics();
+        return dm != null ? dm.widthPixels : dpToPx(360);
     }
 
     private LinearLayout buildCollapsedPill() {
@@ -375,35 +434,36 @@ public class DynamicIslandOverlay {
         pill.setOrientation(LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);
 
-        // Slim iOS Dynamic Island proportions (balanced 34dp height)
-        int pillWidth = dpToPx(194);
-        int pillHeight = dpToPx(34);
+        // Adaptive slim iOS Dynamic Island proportions across narrow and wide Android displays
+        int screenW = getScreenWidthPx();
+        int pillWidth = Math.max(dpToPx(176), Math.min(dpToPx(206), (int) (screenW * 0.54f)));
+        int pillHeight = dpToPx(36);
         LinearLayout.LayoutParams pillParams = new LinearLayout.LayoutParams(pillWidth, pillHeight);
         pill.setLayoutParams(pillParams);
 
-        int padHoriz = dpToPx(9);
+        int padHoriz = dpToPx(10);
         int padVert = dpToPx(5);
         pill.setPadding(padHoriz, padVert, padHoriz, padVert);
 
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(Color.BLACK);
-        bg.setCornerRadius(dpToPx(17));
-        bg.setStroke(dpToPx(1), Color.parseColor("#2AFFFFFF"));
+        bg.setCornerRadius(dpToPx(18));
+        bg.setStroke(dpToPx(1), Color.parseColor("#30FFFFFF"));
         pill.setBackground(bg);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            pill.setElevation(dpToPx(12));
+            pill.setElevation(dpToPx(14));
         }
 
-        // Cover on Left (22dp x 22dp, rounded 6dp)
-        int coverSize = dpToPx(22);
+        // Cover on Left (24dp x 24dp, rounded 7dp)
+        int coverSize = dpToPx(24);
         collapsedCover = new ImageView(context);
         LinearLayout.LayoutParams coverParams = new LinearLayout.LayoutParams(coverSize, coverSize);
         collapsedCover.setLayoutParams(coverParams);
         collapsedCover.setScaleType(ImageView.ScaleType.CENTER_CROP);
         GradientDrawable coverBg = new GradientDrawable();
-        coverBg.setColor(Color.parseColor("#222222"));
-        coverBg.setCornerRadius(dpToPx(6));
+        coverBg.setColor(Color.parseColor("#1a1a1a"));
+        coverBg.setCornerRadius(dpToPx(7));
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             collapsedCover.setClipToOutline(true);
         }
@@ -411,7 +471,7 @@ public class DynamicIslandOverlay {
         if (currentCover != null) collapsedCover.setImageBitmap(currentCover);
         pill.addView(collapsedCover);
 
-        // Center Void Spacer (Creates authentic Apple Dynamic Island elongated silhouette!)
+        // Center Void Spacer (Creates authentic Apple Dynamic Island elongated silhouette around camera cutout)
         View spacer = new View(context);
         LinearLayout.LayoutParams spacerParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.0f);
         spacer.setLayoutParams(spacerParams);
@@ -419,8 +479,8 @@ public class DynamicIslandOverlay {
         spacer.setFocusable(false);
         pill.addView(spacer);
 
-        // Live Dancing Waveform on Right (Warm Amber/Orange)
-        collapsedWave = new WaveformView(context, Color.parseColor("#ffaa00"));
+        // Live Dancing Waveform on Right (Crisp Warm White/Amber)
+        collapsedWave = new WaveformView(context, Color.parseColor("#F59E0B"));
         LinearLayout.LayoutParams waveParams = new LinearLayout.LayoutParams(dpToPx(34), dpToPx(16));
         collapsedWave.setLayoutParams(waveParams);
         collapsedWave.setClickable(false);
@@ -440,6 +500,7 @@ public class DynamicIslandOverlay {
             }
         });
 
+        // Tap -> expand | Swipe Left -> Next | Swipe Right -> Prev | Long Press -> Open App
         pill.setOnTouchListener(new View.OnTouchListener() {
             private float downX = 0;
             private float downY = 0;
@@ -456,10 +517,19 @@ public class DynamicIslandOverlay {
 
                     case MotionEvent.ACTION_UP:
                     case MotionEvent.ACTION_CANCEL:
-                        float diffX = Math.abs(event.getRawX() - downX);
-                        float diffY = Math.abs(event.getRawY() - downY);
+                        float dx = event.getRawX() - downX;
+                        float dy = event.getRawY() - downY;
                         long elapsed = System.currentTimeMillis() - downTime;
-                        if (elapsed < 600 && diffX < dpToPx(35) && diffY < dpToPx(35)) {
+
+                        if (Math.abs(dx) > dpToPx(42) && Math.abs(dx) > Math.abs(dy) * 1.4f) {
+                            sendAction(dx < 0 ? BackgroundAudioService.ACTION_NEXT : BackgroundAudioService.ACTION_PREV);
+                            return true;
+                        }
+                        if (elapsed >= 550 && Math.abs(dx) < dpToPx(24) && Math.abs(dy) < dpToPx(24)) {
+                            openApp();
+                            return true;
+                        }
+                        if (elapsed < 550 && Math.abs(dx) < dpToPx(30) && Math.abs(dy) < dpToPx(30)) {
                             v.performClick();
                             return true;
                         }
@@ -472,28 +542,60 @@ public class DynamicIslandOverlay {
         return pill;
     }
 
+    private void styleAmoledSeekBar(SeekBar seekBar) {
+        try {
+            GradientDrawable bgTrack = new GradientDrawable();
+            bgTrack.setShape(GradientDrawable.RECTANGLE);
+            bgTrack.setColor(Color.parseColor("#2EFFFFFF"));
+            bgTrack.setCornerRadius(dpToPx(3));
+            bgTrack.setSize(-1, dpToPx(4));
+
+            GradientDrawable progressFill = new GradientDrawable();
+            progressFill.setShape(GradientDrawable.RECTANGLE);
+            progressFill.setColor(Color.WHITE);
+            progressFill.setCornerRadius(dpToPx(3));
+            progressFill.setSize(-1, dpToPx(4));
+
+            ClipDrawable progressClip = new ClipDrawable(progressFill, Gravity.START, ClipDrawable.HORIZONTAL);
+            LayerDrawable layers = new LayerDrawable(new Drawable[]{bgTrack, progressClip});
+            layers.setId(0, android.R.id.background);
+            layers.setId(1, android.R.id.progress);
+            seekBar.setProgressDrawable(layers);
+
+            GradientDrawable thumb = new GradientDrawable();
+            thumb.setShape(GradientDrawable.OVAL);
+            thumb.setColor(Color.WHITE);
+            thumb.setSize(dpToPx(12), dpToPx(12));
+            seekBar.setThumb(thumb);
+            seekBar.setThumbOffset(dpToPx(6));
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                seekBar.setSplitTrack(false);
+            }
+        } catch (Exception ignored) {}
+    }
+
     private LinearLayout buildExpandedCard() {
         LinearLayout card = new LinearLayout(context);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setGravity(Gravity.CENTER_HORIZONTAL);
 
-        int pad = dpToPx(20);
-        card.setPadding(pad, dpToPx(16), pad, dpToPx(14));
+        int padH = dpToPx(18);
+        card.setPadding(padH, dpToPx(16), padH, dpToPx(12));
 
-        // Card width: 330dp
-        LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(dpToPx(330), ViewGroup.LayoutParams.WRAP_CONTENT);
+        // Responsive card width: fits cleanly on compact and large Android displays
+        int cardWidth = Math.max(dpToPx(296), Math.min(dpToPx(352), getScreenWidthPx() - dpToPx(24)));
+        LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(cardWidth, ViewGroup.LayoutParams.WRAP_CONTENT);
         card.setLayoutParams(cardParams);
 
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(Color.BLACK);
-        // Ultra-curved rounded-full Dynamic Island card radius
-        final int cardRadius = dpToPx(54);
+        final int cardRadius = dpToPx(36);
         bg.setCornerRadius(cardRadius);
         bg.setStroke(dpToPx(1), Color.parseColor("#33FFFFFF"));
         card.setBackground(bg);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            card.setElevation(dpToPx(20));
+            card.setElevation(dpToPx(24));
             card.setOutlineProvider(new ViewOutlineProvider() {
                 @Override
                 public void getOutline(View view, Outline outline) {
@@ -503,21 +605,21 @@ public class DynamicIslandOverlay {
             card.setClipToOutline(true);
         }
 
-        // ROW 1: Top Row (Cover + Title/Artist + Orange Waveform + Collapse '✕' Button)
+        // ROW 1: Top Row (Cover + Title/Artist + Waveform + Collapse '✕' Button)
         LinearLayout topRow = new LinearLayout(context);
         topRow.setOrientation(LinearLayout.HORIZONTAL);
         topRow.setGravity(Gravity.CENTER_VERTICAL);
         topRow.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // Album cover (50x50dp rounded 14dp)
-        int coverSize = dpToPx(50);
+        // Album cover (52x52dp rounded 14dp)
+        int coverSize = dpToPx(52);
         expandedCover = new ImageView(context);
         LinearLayout.LayoutParams coverParams = new LinearLayout.LayoutParams(coverSize, coverSize);
         coverParams.rightMargin = dpToPx(12);
         expandedCover.setLayoutParams(coverParams);
         expandedCover.setScaleType(ImageView.ScaleType.CENTER_CROP);
         GradientDrawable coverBg = new GradientDrawable();
-        coverBg.setColor(Color.parseColor("#1f1f1f"));
+        coverBg.setColor(Color.parseColor("#181818"));
         coverBg.setCornerRadius(dpToPx(14));
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             expandedCover.setClipToOutline(true);
@@ -551,12 +653,14 @@ public class DynamicIslandOverlay {
         expandedTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         expandedTitle.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         expandedTitle.setSingleLine(true);
-        expandedTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        expandedTitle.setEllipsize(android.text.TextUtils.TruncateAt.MARQUEE);
+        expandedTitle.setMarqueeRepeatLimit(-1);
+        expandedTitle.setSelected(true);
         infoCol.addView(expandedTitle);
 
         expandedArtist = new TextView(context);
         expandedArtist.setText(currentArtist);
-        expandedArtist.setTextColor(Color.parseColor("#b3b3b3"));
+        expandedArtist.setTextColor(Color.parseColor("#A3A3A3"));
         expandedArtist.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         expandedArtist.setSingleLine(true);
         expandedArtist.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -565,21 +669,25 @@ public class DynamicIslandOverlay {
 
         topRow.addView(infoCol);
 
-        // Orange Waveform Visualizer
-        expandedWave = new WaveformView(context, Color.parseColor("#ff7a00"));
-        LinearLayout.LayoutParams waveParams = new LinearLayout.LayoutParams(dpToPx(42), dpToPx(18));
+        // Live Waveform Visualizer
+        expandedWave = new WaveformView(context, Color.parseColor("#F59E0B"));
+        LinearLayout.LayoutParams waveParams = new LinearLayout.LayoutParams(dpToPx(38), dpToPx(18));
         waveParams.rightMargin = dpToPx(6);
         expandedWave.setLayoutParams(waveParams);
         topRow.addView(expandedWave);
 
-        // Collapse Button (Tap to collapse back to mini pill!)
+        // Collapse Button (Circular subtle AMOLED pill button)
         expandedCloseBtn = new ImageView(context);
         LinearLayout.LayoutParams closeParams = new LinearLayout.LayoutParams(dpToPx(28), dpToPx(28));
         expandedCloseBtn.setLayoutParams(closeParams);
         expandedCloseBtn.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
         expandedCloseBtn.setImageResource(android.R.drawable.ic_menu_close_clear_cancel);
-        expandedCloseBtn.setColorFilter(Color.parseColor("#888888"));
-        expandedCloseBtn.setPadding(dpToPx(3), dpToPx(3), dpToPx(3), dpToPx(3));
+        expandedCloseBtn.setColorFilter(Color.parseColor("#A3A3A3"));
+        expandedCloseBtn.setPadding(dpToPx(5), dpToPx(5), dpToPx(5), dpToPx(5));
+        GradientDrawable closeBg = new GradientDrawable();
+        closeBg.setShape(GradientDrawable.OVAL);
+        closeBg.setColor(Color.parseColor("#1FFFFFFF"));
+        expandedCloseBtn.setBackground(closeBg);
         expandedCloseBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -590,14 +698,15 @@ public class DynamicIslandOverlay {
 
         card.addView(topRow);
 
-        // ROW 2: Seekbar
+        // ROW 2: Sleek White AMOLED Seekbar
         expandedSeekBar = new SeekBar(context);
-        LinearLayout.LayoutParams seekParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        seekParams.topMargin = dpToPx(14);
-        seekParams.bottomMargin = dpToPx(2);
+        LinearLayout.LayoutParams seekParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dpToPx(26));
+        seekParams.topMargin = dpToPx(10);
+        seekParams.bottomMargin = dpToPx(0);
         expandedSeekBar.setLayoutParams(seekParams);
         expandedSeekBar.setMax(1000);
-        expandedSeekBar.setPadding(dpToPx(4), 0, dpToPx(4), 0);
+        expandedSeekBar.setPadding(dpToPx(6), dpToPx(6), dpToPx(6), dpToPx(6));
+        styleAmoledSeekBar(expandedSeekBar);
         expandedSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
@@ -634,22 +743,22 @@ public class DynamicIslandOverlay {
         });
         card.addView(expandedSeekBar);
 
-        // Timestamps (01:06 ... -03:26)
+        // Timestamps (1:06 ... -3:26)
         LinearLayout timeRow = new LinearLayout(context);
         timeRow.setOrientation(LinearLayout.HORIZONTAL);
         timeRow.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         timeRow.setPadding(dpToPx(4), 0, dpToPx(4), 0);
 
         expandedTimeCurrent = new TextView(context);
-        expandedTimeCurrent.setText("00:00");
-        expandedTimeCurrent.setTextColor(Color.parseColor("#999999"));
+        expandedTimeCurrent.setText("0:00");
+        expandedTimeCurrent.setTextColor(Color.parseColor("#8C8C8C"));
         expandedTimeCurrent.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         expandedTimeCurrent.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
         timeRow.addView(expandedTimeCurrent);
 
         expandedTimeDuration = new TextView(context);
-        expandedTimeDuration.setText("-00:00");
-        expandedTimeDuration.setTextColor(Color.parseColor("#999999"));
+        expandedTimeDuration.setText("-0:00");
+        expandedTimeDuration.setTextColor(Color.parseColor("#8C8C8C"));
         expandedTimeDuration.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         expandedTimeDuration.setGravity(Gravity.END);
         expandedTimeDuration.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
@@ -657,21 +766,40 @@ public class DynamicIslandOverlay {
 
         card.addView(timeRow);
 
-        // ROW 3: Centered Controls (|<<   ||   >>|)
+        // ROW 3: Crisp Vector Controls (Heart  |<<   [Play/Pause]   >>|  Spacer)
         LinearLayout controlsRow = new LinearLayout(context);
         controlsRow.setOrientation(LinearLayout.HORIZONTAL);
         controlsRow.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams controlsParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        controlsParams.topMargin = dpToPx(8);
+        controlsParams.topMargin = dpToPx(10);
         controlsRow.setLayoutParams(controlsParams);
+
+        // Like Button
+        expandedLike = new ImageView(context);
+        LinearLayout.LayoutParams likeParams = new LinearLayout.LayoutParams(dpToPx(34), dpToPx(34));
+        likeParams.rightMargin = dpToPx(18);
+        expandedLike.setLayoutParams(likeParams);
+        expandedLike.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        expandedLike.setPadding(dpToPx(6), dpToPx(6), dpToPx(6), dpToPx(6));
+        expandedLike.setImageResource(R.drawable.ic_heart);
+        expandedLike.setColorFilter(Color.parseColor("#CCCCCC"));
+        expandedLike.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                sendAction(BackgroundAudioService.ACTION_LIKE);
+                expandedLike.setColorFilter(Color.parseColor("#1ED760"));
+            }
+        });
+        controlsRow.addView(expandedLike);
 
         // Previous
         expandedPrev = new ImageView(context);
-        LinearLayout.LayoutParams prevParams = new LinearLayout.LayoutParams(dpToPx(36), dpToPx(36));
-        prevParams.rightMargin = dpToPx(32);
+        LinearLayout.LayoutParams prevParams = new LinearLayout.LayoutParams(dpToPx(38), dpToPx(38));
+        prevParams.rightMargin = dpToPx(22);
         expandedPrev.setLayoutParams(prevParams);
         expandedPrev.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-        expandedPrev.setImageResource(android.R.drawable.ic_media_previous);
+        expandedPrev.setPadding(dpToPx(6), dpToPx(6), dpToPx(6), dpToPx(6));
+        expandedPrev.setImageResource(R.drawable.ic_prev);
         expandedPrev.setColorFilter(Color.WHITE);
         expandedPrev.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -681,13 +809,18 @@ public class DynamicIslandOverlay {
         });
         controlsRow.addView(expandedPrev);
 
-        // Play/Pause (Center large)
+        // Play/Pause (Crisp pure white circular pill with black vector glyph)
         expandedPlayPause = new ImageView(context);
-        LinearLayout.LayoutParams ppParams = new LinearLayout.LayoutParams(dpToPx(44), dpToPx(44));
+        LinearLayout.LayoutParams ppParams = new LinearLayout.LayoutParams(dpToPx(46), dpToPx(46));
         expandedPlayPause.setLayoutParams(ppParams);
         expandedPlayPause.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-        expandedPlayPause.setImageResource(isPlaying ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play);
-        expandedPlayPause.setColorFilter(Color.WHITE);
+        expandedPlayPause.setPadding(dpToPx(11), dpToPx(11), dpToPx(11), dpToPx(11));
+        GradientDrawable ppBg = new GradientDrawable();
+        ppBg.setShape(GradientDrawable.OVAL);
+        ppBg.setColor(Color.WHITE);
+        expandedPlayPause.setBackground(ppBg);
+        expandedPlayPause.setImageResource(isPlaying ? R.drawable.ic_pause : R.drawable.ic_play);
+        expandedPlayPause.setColorFilter(Color.BLACK);
         expandedPlayPause.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -698,11 +831,12 @@ public class DynamicIslandOverlay {
 
         // Next
         expandedNext = new ImageView(context);
-        LinearLayout.LayoutParams nextBtnParams = new LinearLayout.LayoutParams(dpToPx(36), dpToPx(36));
-        nextBtnParams.leftMargin = dpToPx(32);
+        LinearLayout.LayoutParams nextBtnParams = new LinearLayout.LayoutParams(dpToPx(38), dpToPx(38));
+        nextBtnParams.leftMargin = dpToPx(22);
         expandedNext.setLayoutParams(nextBtnParams);
         expandedNext.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-        expandedNext.setImageResource(android.R.drawable.ic_media_next);
+        expandedNext.setPadding(dpToPx(6), dpToPx(6), dpToPx(6), dpToPx(6));
+        expandedNext.setImageResource(R.drawable.ic_next);
         expandedNext.setColorFilter(Color.WHITE);
         expandedNext.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -712,17 +846,23 @@ public class DynamicIslandOverlay {
         });
         controlsRow.addView(expandedNext);
 
+        // Balance spacer on right to keep Play/Pause dead-center
+        View rightSpacer = new View(context);
+        LinearLayout.LayoutParams rsParams = new LinearLayout.LayoutParams(dpToPx(34), dpToPx(34));
+        rsParams.leftMargin = dpToPx(18);
+        rightSpacer.setLayoutParams(rsParams);
+        controlsRow.addView(rightSpacer);
+
         card.addView(controlsRow);
 
-        // BOTTOM HANDLE / COLLAPSE BAR ("lalu ini taruh bawah dan panjangkan dikit")
-        // Moved from top to bottom, lengthened to 72dp, rounded bar
+        // BOTTOM HANDLE / COLLAPSE BAR
         View bottomHandle = new View(context);
-        LinearLayout.LayoutParams handleParams = new LinearLayout.LayoutParams(dpToPx(60), dpToPx(4));
-        handleParams.topMargin = dpToPx(14);
-        handleParams.bottomMargin = dpToPx(4);
+        LinearLayout.LayoutParams handleParams = new LinearLayout.LayoutParams(dpToPx(64), dpToPx(4));
+        handleParams.topMargin = dpToPx(12);
+        handleParams.bottomMargin = dpToPx(2);
         bottomHandle.setLayoutParams(handleParams);
         GradientDrawable handleBg = new GradientDrawable();
-        handleBg.setColor(Color.parseColor("#55FFFFFF"));
+        handleBg.setColor(Color.parseColor("#4DFFFFFF"));
         handleBg.setCornerRadius(dpToPx(2));
         bottomHandle.setBackground(handleBg);
         bottomHandle.setOnClickListener(new View.OnClickListener() {
@@ -733,9 +873,7 @@ public class DynamicIslandOverlay {
         });
         card.addView(bottomHandle);
 
-        // Intuitive Gestures:
-        // 1. Swipe UP on the card -> Immediately collapses back to the pill!
-        // 2. Simple Tap on empty card background -> Immediately collapses back to the pill!
+        // Swipe UP or Tap on empty card background -> collapse cleanly to pill
         card.setOnTouchListener(new View.OnTouchListener() {
             private float touchDownY = 0;
             private float touchDownX = 0;
@@ -755,13 +893,10 @@ public class DynamicIslandOverlay {
                         float diffX = event.getRawX() - touchDownX;
                         long duration = System.currentTimeMillis() - touchDownTime;
 
-                        // Swipe UP -> collapse to pill!
                         if (diffY < -dpToPx(30)) {
                             setExpanded(false);
                             return true;
                         }
-
-                        // Tap on background -> collapse to pill!
                         if (duration < 300 && Math.abs(diffX) < dpToPx(15) && Math.abs(diffY) < dpToPx(15)) {
                             setExpanded(false);
                             return true;
