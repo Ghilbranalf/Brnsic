@@ -85,21 +85,44 @@ export default function WebDynamicIsland({
 }: WebDynamicIslandProps) {
   const [expanded, setExpanded] = useState(false);
   const [trackAnnouncement, setTrackAnnouncement] = useState(false);
-  const [viewportWidth, setViewportWidth] = useState<number>(1440);
-  const [viewportHeight, setViewportHeight] = useState<number>(900);
+  const [viewportWidth, setViewportWidth] = useState<number>(0);
+  const [viewportHeight, setViewportHeight] = useState<number>(0);
+  const [isTouchPhone, setIsTouchPhone] = useState<boolean>(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const lastTrackKeyRef = useRef<string>("");
 
-  // Track viewport size cleanly so the island adapts to every laptop screen (1024px, 1280px, 1366px, 1440px, 1920px, ultrawide)
+  // Track viewport size cleanly so the island ONLY appears on Desktop/Laptop screens (>= 1024px)
+  // and adapts to every laptop/desktop resolution (1024px, 1280px, 1366px, 1440px, 1920px, ultrawide)
   useEffect(() => {
     const syncViewport = () => {
-      setViewportWidth(window.innerWidth);
-      setViewportHeight(window.innerHeight);
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      setViewportWidth(w);
+      setViewportHeight(h);
+      const coarse =
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(pointer: coarse)").matches &&
+        !window.matchMedia("(any-pointer: fine)").matches;
+      // Treat touch-only phones (including landscape phones < 1024px or short screens) as non-desktop
+      setIsTouchPhone(coarse && (w < 1180 || h < 600));
     };
     syncViewport();
     window.addEventListener("resize", syncViewport, { passive: true });
-    return () => window.removeEventListener("resize", syncViewport);
+    window.addEventListener("orientationchange", syncViewport, { passive: true });
+    return () => {
+      window.removeEventListener("resize", syncViewport);
+      window.removeEventListener("orientationchange", syncViewport);
+    };
   }, []);
+
+  const isDesktopViewport = viewportWidth >= 1024 && viewportHeight >= 520 && !isTouchPhone;
+
+  // Collapse automatically if window shrinks below desktop width
+  useEffect(() => {
+    if (!isDesktopViewport && expanded) {
+      setExpanded(false);
+    }
+  }, [isDesktopViewport, expanded]);
 
   // Briefly morph pill wider when track changes (Apple Music Dynamic Island effect)
   useEffect(() => {
@@ -110,13 +133,13 @@ export default function WebDynamicIsland({
     }
     if (lastTrackKeyRef.current !== key) {
       lastTrackKeyRef.current = key;
-      if (!expanded) {
+      if (!expanded && isDesktopViewport) {
         setTrackAnnouncement(true);
         const timer = window.setTimeout(() => setTrackAnnouncement(false), 2600);
         return () => window.clearTimeout(timer);
       }
     }
-  }, [track.id, track.title, expanded]);
+  }, [track.id, track.title, expanded, isDesktopViewport]);
 
   // Close expanded card on outside click or Escape
   useEffect(() => {
@@ -140,32 +163,27 @@ export default function WebDynamicIsland({
     };
   }, [expanded]);
 
-  const isMobileWeb = viewportWidth < 768;
-  const isCompactLaptop = viewportWidth >= 768 && viewportWidth < 1220;
+  if (!isDesktopViewport) {
+    return null;
+  }
+
+  const isCompactLaptop = viewportWidth < 1220;
   const isStandardLaptop = viewportWidth >= 1220 && viewportWidth < 1520;
   const isShortScreen = viewportHeight < 740;
 
-  // Smart notch docking:
-  // - On wide laptops (>= 1220px) & center position: sits cleanly in the top-center notch slot of the header (top: 8px)
-  // - On compact/split laptop windows (768px..1219px) or left/right positions: docks cleanly below header (top: 62px) so it never covers search/profile buttons
-  // - On mobile web (< 768px): compact pill tucked neatly at the top center safe area
-  const topOffset = isMobileWeb
-    ? 8
-    : position === "center" && !isCompactLaptop
-    ? 8
-    : 62;
+  // Smart notch docking for Desktop & Laptop screens:
+  // - Wide laptops (>= 1220px) & center position: sits cleanly in the top-center notch slot of the header (top: 8px)
+  // - Compact/split laptop windows (1024px..1219px) or left/right positions: docks cleanly below header (top: 62px)
+  const topOffset = position === "center" && !isCompactLaptop ? 8 : 62;
 
-  const anchorStyle: React.CSSProperties = expanded || position === "center" || isMobileWeb
-    ? { top: `${topOffset}px`, left: "50%", transform: "translateX(-50%)" }
-    : position === "left"
-    ? { top: `${topOffset}px`, left: "16px" }
-    : { top: `${topOffset}px`, right: "16px" };
+  const anchorStyle: React.CSSProperties =
+    expanded || position === "center"
+      ? { top: `${topOffset}px`, left: "50%", transform: "translateX(-50%)" }
+      : position === "left"
+      ? { top: `${topOffset}px`, left: "16px" }
+      : { top: `${topOffset}px`, right: "16px" };
 
-  const collapsedWidth = isMobileWeb
-    ? trackAnnouncement
-      ? Math.min(256, viewportWidth - 28)
-      : 174
-    : trackAnnouncement
+  const collapsedWidth = trackAnnouncement
     ? Math.min(316, viewportWidth - 40)
     : isCompactLaptop
     ? 204
@@ -173,11 +191,9 @@ export default function WebDynamicIsland({
     ? 226
     : 256;
 
-  const expandedWidth = isMobileWeb
-    ? Math.min(344, viewportWidth - 20)
-    : Math.min(392, Math.max(324, Math.round(viewportWidth * 0.27)));
+  const expandedWidth = Math.min(392, Math.max(324, Math.round(viewportWidth * 0.27)));
 
-  const showTitleInPill = !isMobileWeb && (trackAnnouncement || viewportWidth >= 1220);
+  const showTitleInPill = trackAnnouncement || viewportWidth >= 1220;
   const safeDuration = Math.max(1, duration || track.duration || 210);
   const coverSrc = track.cover || fallbackIcon;
   const isLongTitle = (track.title || "").length > 22;
@@ -186,7 +202,7 @@ export default function WebDynamicIsland({
     <div
       ref={rootRef}
       style={anchorStyle}
-      className="fixed z-[45] pointer-events-auto select-none"
+      className="hidden lg:block fixed z-[45] pointer-events-auto select-none"
       aria-label="Brnsic Dynamic Island"
     >
       <div
@@ -224,9 +240,7 @@ export default function WebDynamicIsland({
                 setExpanded(true);
               }
             }}
-            className={`group flex items-center justify-between gap-2.5 cursor-pointer transition-colors ${
-              isMobileWeb ? "h-[34px] px-2.5" : "h-[38px] px-2.5"
-            }`}
+            className="group flex items-center justify-between gap-2.5 cursor-pointer transition-colors h-[38px] px-2.5"
           >
             {/* Cover Art with Subtle Live Ring */}
             <div className="relative flex-shrink-0">
@@ -236,9 +250,7 @@ export default function WebDynamicIsland({
                 onError={(e) => {
                   (e.currentTarget as HTMLImageElement).src = fallbackIcon;
                 }}
-                className={`${
-                  isMobileWeb ? "w-5 h-5 rounded-md" : "w-6 h-6 rounded-lg"
-                } object-cover ring-1 ${
+                className={`w-6 h-6 rounded-lg object-cover ring-1 ${
                   isPlaying ? "ring-white/30" : "ring-white/10"
                 }`}
               />
@@ -264,30 +276,28 @@ export default function WebDynamicIsland({
             )}
 
             {/* Quick Play/Pause Mini Button on Desktop Hover */}
-            {!isMobileWeb && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onTogglePlay();
-                }}
-                aria-label={isPlaying ? "Jeda lagu" : "Putar lagu"}
-                title={isPlaying ? "Jeda" : "Putar"}
-                className="opacity-0 group-hover:opacity-100 focus:opacity-100 w-6 h-6 rounded-full bg-white/12 hover:bg-white/22 text-white flex items-center justify-center transition-all flex-shrink-0"
-              >
-                {isLoading ? (
-                  <span className="w-3 h-3 rounded-full border-2 border-white/30 border-t-white animate-spin" />
-                ) : isPlaying ? (
-                  <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor">
-                    <path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z" />
-                  </svg>
-                ) : (
-                  <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor">
-                    <path d="M8 5v14l11-7z" />
-                  </svg>
-                )}
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onTogglePlay();
+              }}
+              aria-label={isPlaying ? "Jeda lagu" : "Putar lagu"}
+              title={isPlaying ? "Jeda" : "Putar"}
+              className="opacity-0 group-hover:opacity-100 focus:opacity-100 w-6 h-6 rounded-full bg-white/12 hover:bg-white/22 text-white flex items-center justify-center transition-all flex-shrink-0"
+            >
+              {isLoading ? (
+                <span className="w-3 h-3 rounded-full border-2 border-white/30 border-t-white animate-spin" />
+              ) : isPlaying ? (
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z" />
+                </svg>
+              ) : (
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M8 5v14l11-7z" />
+                </svg>
+              )}
+            </button>
 
             {/* Live Equalizer Waveform */}
             <IslandWaveform active={isPlaying} loading={isLoading} />
@@ -485,26 +495,22 @@ export default function WebDynamicIsland({
 
             {/* Laptop Quick Position Bar + Collapse Handle */}
             <div className="mt-3 pt-2.5 border-t border-white/10 flex items-center justify-between gap-2">
-              {!isMobileWeb ? (
-                <div className="flex items-center gap-1" role="group" aria-label="Posisi Dynamic Island">
-                  {(["left", "center", "right"] as const).map((pos) => (
-                    <button
-                      key={pos}
-                      type="button"
-                      onClick={() => onChangePosition(pos)}
-                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold transition cursor-pointer ${
-                        position === pos
-                          ? "bg-white text-black"
-                          : "bg-white/8 text-white/60 hover:text-white hover:bg-white/15"
-                      }`}
-                    >
-                      {pos === "left" ? "Kiri" : pos === "center" ? "Tengah" : "Kanan"}
-                    </button>
-                  ))}
-                </div>
-              ) : (
-                <span className="text-[10px] text-white/40 font-semibold">Brnsic Island</span>
-              )}
+              <div className="flex items-center gap-1" role="group" aria-label="Posisi Dynamic Island">
+                {(["left", "center", "right"] as const).map((pos) => (
+                  <button
+                    key={pos}
+                    type="button"
+                    onClick={() => onChangePosition(pos)}
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold transition cursor-pointer ${
+                      position === pos
+                        ? "bg-white text-black"
+                        : "bg-white/8 text-white/60 hover:text-white hover:bg-white/15"
+                    }`}
+                  >
+                    {pos === "left" ? "Kiri" : pos === "center" ? "Tengah" : "Kanan"}
+                  </button>
+                ))}
+              </div>
 
               <button
                 type="button"

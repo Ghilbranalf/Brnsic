@@ -62,19 +62,95 @@ function normalizeMimeType(rawMime: string): string {
   return "audio/mp4";
 }
 
-async function resolveStreamInfo(videoId: string, forceRefresh = false): Promise<CachedStreamInfo | null> {
+type StreamQuality = "low" | "normal" | "high";
+
+function parseStreamQuality(raw: string | null): StreamQuality {
+  const val = (raw || "").trim().toLowerCase();
+  if (val === "low" || val === "hemat" || val === "saver") return "low";
+  if (val === "high" || val === "tinggi" || val === "hd" || val === "max") return "high";
+  return "normal";
+}
+
+function selectAudioFormatForQuality(audioOnly: any[], quality: StreamQuality): any | undefined {
+  if (!audioOnly.length) return undefined;
+  const mp4Formats = audioOnly.filter((f: any) => (f.mimeType || "").toLowerCase().includes("mp4"));
+
+  if (quality === "low") {
+    // Low / Data Saver (~48-64 kbps): prefer low-bitrate AAC (itag 139) or lowest clean audio-only stream
+    const lowMp4 = [...mp4Formats].sort((a: any, b: any) => {
+      if (a.itag === 139 && b.itag !== 139) return -1;
+      if (b.itag === 139 && a.itag !== 139) return 1;
+      const bitDiff = (a.bitrate || 999999) - (b.bitrate || 999999);
+      if (bitDiff !== 0) return bitDiff;
+      return (a.itag || 9999) - (b.itag || 9999);
+    });
+    if (lowMp4[0] && (lowMp4[0].bitrate || 0) <= 96000) return lowMp4[0];
+    const lowAny = [...audioOnly].sort((a: any, b: any) => {
+      const bitDiff = (a.bitrate || 999999) - (b.bitrate || 999999);
+      if (bitDiff !== 0) return bitDiff;
+      return (a.itag || 9999) - (b.itag || 9999);
+    });
+    return lowAny[0] || lowMp4[0];
+  }
+
+  if (quality === "high") {
+    // High / HD (~160-256 kbps): prefer highest-bitrate AAC (itag 141) or high-bitrate Opus (itag 251) / max bitrate
+    const highMp4 = [...mp4Formats].sort((a: any, b: any) => {
+      if (a.itag === 141 && b.itag !== 141) return -1;
+      if (b.itag === 141 && a.itag !== 141) return 1;
+      const bitDiff = (b.bitrate || 0) - (a.bitrate || 0);
+      if (bitDiff !== 0) return bitDiff;
+      return (a.itag || 9999) - (b.itag || 9999);
+    });
+    const highAny = [...audioOnly].sort((a: any, b: any) => {
+      if (a.itag === 141 && b.itag !== 141) return -1;
+      if (b.itag === 141 && a.itag !== 141) return 1;
+      if (a.itag === 251 && b.itag !== 251) return -1;
+      if (b.itag === 251 && a.itag !== 251) return 1;
+      const bitDiff = (b.bitrate || 0) - (a.bitrate || 0);
+      if (bitDiff !== 0) return bitDiff;
+      return (a.itag || 9999) - (b.itag || 9999);
+    });
+    if (highMp4[0] && (highMp4[0].bitrate || 0) >= 160000) return highMp4[0];
+    if (highAny[0] && (highAny[0].bitrate || 0) > (highMp4[0]?.bitrate || 0) + 20000) return highAny[0];
+    return highMp4[0] || highAny[0];
+  }
+
+  // Normal (~128 kbps): prefer itag 140 (128kbps AAC-LC, universal iOS/Android/Chrome)
+  const normalMp4 = [...mp4Formats].sort((a: any, b: any) => {
+    if (a.itag === 140 && b.itag !== 140) return -1;
+    if (b.itag === 140 && a.itag !== 140) return 1;
+    const bitDiff = Math.abs((a.bitrate || 128000) - 128000) - Math.abs((b.bitrate || 128000) - 128000);
+    if (bitDiff !== 0) return bitDiff;
+    return (a.itag || 9999) - (b.itag || 9999);
+  });
+  if (normalMp4[0]) return normalMp4[0];
+
+  return [...audioOnly].sort((a: any, b: any) => {
+    const bitDiff = (b.bitrate || 0) - (a.bitrate || 0);
+    if (bitDiff !== 0) return bitDiff;
+    return (a.itag || 9999) - (b.itag || 9999);
+  })[0];
+}
+
+async function resolveStreamInfo(
+  videoId: string,
+  forceRefresh = false,
+  quality: StreamQuality = "normal"
+): Promise<CachedStreamInfo | null> {
+  const cacheKey = `${videoId}::${quality}`;
   if (!forceRefresh) {
-    const cached = streamCache.get(videoId);
+    const cached = streamCache.get(cacheKey);
     if (cached && cached.expires > Date.now()) {
       return cached;
     }
-    const existingPromise = inflightExtractions.get(videoId);
+    const existingPromise = inflightExtractions.get(cacheKey);
     if (existingPromise) {
       return existingPromise;
     }
   } else {
-    streamCache.delete(videoId);
-    inflightExtractions.delete(videoId);
+    streamCache.delete(cacheKey);
+    inflightExtractions.delete(cacheKey);
   }
 
   let task!: Promise<CachedStreamInfo | null>;
@@ -91,26 +167,7 @@ async function resolveStreamInfo(videoId: string, forceRefresh = false): Promise
         (f: any) => f.hasAudio && !f.hasVideo && f.url
       );
 
-      // Deterministic format selection: prefer itag 140 (128kbps AAC-LC, universal iOS/Android/Chrome)
-      // with stable tie-breaking so different serverless instances select identical byte sizes.
-      const mp4Formats = audioOnly
-        .filter((f: any) => (f.mimeType || "").toLowerCase().includes("mp4"))
-        .sort((a: any, b: any) => {
-          if (a.itag === 140 && b.itag !== 140) return -1;
-          if (b.itag === 140 && a.itag !== 140) return 1;
-          const bitDiff = (b.bitrate || 0) - (a.bitrate || 0);
-          if (bitDiff !== 0) return bitDiff;
-          return (a.itag || 9999) - (b.itag || 9999);
-        });
-
-      let chosen = mp4Formats[0];
-      if (!chosen && audioOnly.length > 0) {
-        chosen = [...audioOnly].sort((a: any, b: any) => {
-          const bitDiff = (b.bitrate || 0) - (a.bitrate || 0);
-          if (bitDiff !== 0) return bitDiff;
-          return (a.itag || 9999) - (b.itag || 9999);
-        })[0];
-      }
+      let chosen = selectAudioFormatForQuality(audioOnly, quality);
       if (!chosen) {
         const anyAudio = (info.formats || []).filter((f: any) => f.hasAudio && f.url);
         chosen = anyAudio[0];
@@ -159,30 +216,31 @@ async function resolveStreamInfo(videoId: string, forceRefresh = false): Promise
         const oldestKey = streamCache.keys().next().value;
         if (oldestKey) streamCache.delete(oldestKey);
       }
-      streamCache.set(videoId, entry);
+      streamCache.set(cacheKey, entry);
       return entry;
     } catch (err) {
       console.error("Stream extraction error:", videoId, err);
       return null;
     } finally {
-      if (inflightExtractions.get(videoId) === task) {
-        inflightExtractions.delete(videoId);
+      if (inflightExtractions.get(cacheKey) === task) {
+        inflightExtractions.delete(cacheKey);
       }
     }
   })();
 
-  inflightExtractions.set(videoId, task);
+  inflightExtractions.set(cacheKey, task);
   return task;
 }
 
 export async function HEAD(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const videoId = (searchParams.get("id") || searchParams.get("videoId") || "").trim();
+  const quality = parseStreamQuality(searchParams.get("quality"));
   if (!videoId || videoId.length < 5) {
     return new NextResponse(null, { status: 400 });
   }
 
-  const info = await resolveStreamInfo(videoId);
+  const info = await resolveStreamInfo(videoId, false, quality);
   if (!info) {
     return new NextResponse(null, { status: 404 });
   }
@@ -205,12 +263,13 @@ export async function GET(req: NextRequest) {
   const format = searchParams.get("format") || "";
   const prefetch = searchParams.get("prefetch") || "";
   const forceRefresh = searchParams.get("refresh") === "1";
+  const quality = parseStreamQuality(searchParams.get("quality"));
 
   if (!videoId || videoId.length < 5) {
     return NextResponse.json({ error: "Missing or invalid videoId" }, { status: 400 });
   }
 
-  let info = await resolveStreamInfo(videoId, forceRefresh);
+  let info = await resolveStreamInfo(videoId, forceRefresh, quality);
   if (!info) {
     return NextResponse.json(
       { error: "No streamable audio found for this track" },
@@ -225,6 +284,7 @@ export async function GET(req: NextRequest) {
       mimeType: info.mimeType,
       contentLength: info.contentLength,
       bitrate: info.bitrate,
+      quality,
       title: info.title
     });
   }
@@ -306,7 +366,7 @@ export async function GET(req: NextRequest) {
     try {
       result = await fetchUpstreamRange(info);
     } catch {
-      const refreshed = await resolveStreamInfo(videoId, true);
+      const refreshed = await resolveStreamInfo(videoId, true, quality);
       if (!refreshed) {
         return NextResponse.json({ error: "Failed to refresh audio stream" }, { status: 502 });
       }
@@ -324,7 +384,7 @@ export async function GET(req: NextRequest) {
       upstreamRes.status >= 500
     ) {
       await upstreamRes.body?.cancel?.().catch(() => {});
-      const refreshed = await resolveStreamInfo(videoId, true);
+      const refreshed = await resolveStreamInfo(videoId, true, quality);
       if (!refreshed) {
         return NextResponse.json({ error: "Failed to refresh audio stream" }, { status: 502 });
       }

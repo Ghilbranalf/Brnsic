@@ -1653,13 +1653,27 @@ export default function BrnsicMusicPage() {
   const [isZoomed, setIsZoomed] = useState<boolean>(false);
   const [zoomMode, setZoomMode] = useState<"both" | "lyrics-only" | "video-only">("both");
 
-  // 9. Instant Live Search State
+  // 9. Instant Live Search State (Spotify + YouTube Music Grade)
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [searchResults, setSearchResults] = useState<any[]>([]);
   const [searchTopResult, setSearchTopResult] = useState<any | null>(null);
   const [searchArtists, setSearchArtists] = useState<any[]>([]);
   const [searchAlbums, setSearchAlbums] = useState<any[]>([]);
   const [searchSuggestions, setSearchSuggestions] = useState<string[]>([]);
+  const [liveSuggestQueries, setLiveSuggestQueries] = useState<string[]>([]);
+  const [liveSuggestEntities, setLiveSuggestEntities] = useState<any[]>([]);
+  const [isSearchDropdownOpen, setIsSearchDropdownOpen] = useState<boolean>(false);
+  const [activeSuggestIndex, setActiveSuggestIndex] = useState<number>(-1);
+  const [recentSearches, setRecentSearches] = useState<Array<{
+    id: string;
+    type: "query" | "song" | "artist" | "album";
+    label: string;
+    subtitle?: string;
+    cover?: string;
+    payload?: any;
+  }>>([]);
+  const [isVoiceListening, setIsVoiceListening] = useState<boolean>(false);
+  const [voiceSearchSupported, setVoiceSearchSupported] = useState<boolean>(false);
   const [searchFilterTab, setSearchFilterTab] = useState<"all" | "songs" | "artists" | "albums">("all");
   const [isSearching, setIsSearching] = useState<boolean>(false);
   const [userIsScrollingLyrics, setUserIsScrollingLyrics] = useState<boolean>(false);
@@ -1681,6 +1695,7 @@ export default function BrnsicMusicPage() {
   const [isDynamicIslandEnabled, setIsDynamicIslandEnabled] = useState<boolean>(true);
   const [islandPosition, setIslandPosition] = useState<"center" | "left" | "right">("center");
   const [isVideoHidden, setIsVideoHidden] = useState<boolean>(true);
+  const [audioQuality, setAudioQuality] = useState<"auto" | "low" | "normal" | "high">("auto");
 
   // 12. Update Popup State
   const [isUpdateModalOpen, setIsUpdateModalOpen] = useState<boolean>(false);
@@ -2194,7 +2209,14 @@ export default function BrnsicMusicPage() {
   const lastKeepaliveTrackKeyRef = useRef<string>("");
   const lastNativeSyncAtRef = useRef<number>(0);
   const isVideoHiddenRef = useRef<boolean>(true);
+  const audioQualityRef = useRef<"auto" | "low" | "normal" | "high">("auto");
   const streamProxyUnavailableUntilRef = useRef<number>(0);
+  const suggestDebounceRef = useRef<NodeJS.Timeout | null>(null);
+  const suggestAbortRef = useRef<AbortController | null>(null);
+  const searchCacheRef = useRef<Map<string, { data: any; ts: number }>>(new Map());
+  const desktopSearchBoxRef = useRef<HTMLDivElement | null>(null);
+  const mobileSearchBoxRef = useRef<HTMLDivElement | null>(null);
+  const voiceRecognitionRef = useRef<any>(null);
 
   const isIOSClient = () =>
     typeof navigator !== "undefined" &&
@@ -2339,7 +2361,8 @@ export default function BrnsicMusicPage() {
         prefetchedStreamIdsRef.current.clear();
       }
       prefetchedStreamIdsRef.current.add(vid);
-      fetch(`/api/stream?id=${encodeURIComponent(vid)}&prefetch=1`).catch(() => {});
+      const prefQ = resolveEffectiveAudioQuality(audioQualityRef.current);
+      fetch(`/api/stream?id=${encodeURIComponent(vid)}&quality=${prefQ}&prefetch=1`).catch(() => {});
     };
     const timer = setTimeout(() => {
       if (!isPlayingRef.current) return;
@@ -2719,6 +2742,32 @@ export default function BrnsicMusicPage() {
       const shouldHideVideo = savedHideVideo !== "false";
       setIsVideoHidden(shouldHideVideo);
       isVideoHiddenRef.current = shouldHideVideo;
+
+      const savedAudioQuality = localStorage.getItem("brnsic_audio_quality");
+      if (
+        savedAudioQuality === "auto" ||
+        savedAudioQuality === "low" ||
+        savedAudioQuality === "normal" ||
+        savedAudioQuality === "high"
+      ) {
+        setAudioQuality(savedAudioQuality);
+        audioQualityRef.current = savedAudioQuality;
+      }
+
+      try {
+        const savedRecent = localStorage.getItem("brnsic_recent_searches");
+        if (savedRecent) {
+          const parsedRecent = JSON.parse(savedRecent);
+          if (Array.isArray(parsedRecent)) {
+            setRecentSearches(parsedRecent.slice(0, 12));
+          }
+        }
+      } catch {}
+
+      if (typeof window !== "undefined") {
+        const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+        setVoiceSearchSupported(Boolean(SpeechRec));
+      }
 
       setSeasonalTheme(getSeasonalTheme("auto"));
 
@@ -3522,6 +3571,26 @@ export default function BrnsicMusicPage() {
     showToast(`Posisi Dynamic Island: ${pos === "center" ? "Tengah" : pos === "left" ? "Kiri Atas" : "Kanan Atas"}`);
   };
 
+  function resolveEffectiveAudioQuality(pref: "auto" | "low" | "normal" | "high"): "low" | "normal" | "high" {
+    if (pref === "low" || pref === "normal" || pref === "high") return pref;
+    if (typeof navigator !== "undefined") {
+      const conn = (navigator as any).connection || (navigator as any).mozConnection || (navigator as any).webkitConnection;
+      if (conn?.saveData) return "low";
+      const eff = String(conn?.effectiveType || "").toLowerCase();
+      if (eff === "slow-2g" || eff === "2g") return "low";
+      if (eff === "3g") return "normal";
+      if (eff === "4g") return "high";
+    }
+    return "normal";
+  }
+
+  function getTargetYouTubeQuality(): string {
+    const effective = resolveEffectiveAudioQuality(audioQualityRef.current);
+    if (effective === "low") return "tiny";
+    if (effective === "high") return "hd720";
+    return isVideoHiddenRef.current ? "small" : "medium";
+  }
+
   const handleToggleVideoHidden = (hidden: boolean) => {
     setIsVideoHidden(hidden);
     isVideoHiddenRef.current = hidden;
@@ -3529,7 +3598,7 @@ export default function BrnsicMusicPage() {
       localStorage.setItem("brnsic_hide_video", hidden ? "true" : "false");
     } catch (e) {}
     try {
-      ytPlayerRef.current?.setPlaybackQuality?.(hidden ? "small" : "default");
+      ytPlayerRef.current?.setPlaybackQuality?.(getTargetYouTubeQuality());
     } catch (e) {}
     showToast(
       hidden
@@ -3537,6 +3606,178 @@ export default function BrnsicMusicPage() {
         : "Video ditampilkan kembali"
     );
   };
+
+  const handleChangeAudioQuality = (quality: "auto" | "low" | "normal" | "high") => {
+    setAudioQuality(quality);
+    audioQualityRef.current = quality;
+    prefetchedStreamIdsRef.current.clear();
+    try {
+      localStorage.setItem("brnsic_audio_quality", quality);
+    } catch (e) {}
+
+    const labelMap: Record<"auto" | "low" | "normal" | "high", string> = {
+      auto: "Otomatis (Adaptif jaringan)",
+      low: "Hemat Data (~64 kbps)",
+      normal: "Normal (~128 kbps)",
+      high: "Tinggi / HD (~256 kbps)"
+    };
+
+    // Apply immediately to active playback without losing timestamp
+    if (playbackModeRef.current === "youtube" && ytPlayerRef.current) {
+      try {
+        ytPlayerRef.current.setPlaybackQuality?.(getTargetYouTubeQuality());
+      } catch {}
+    } else if (
+      playbackModeRef.current === "audio" &&
+      nativeAudioRef.current &&
+      !packagedPlaybackRef.current &&
+      activeVideoIdRef.current &&
+      hasSessionPlaybackStartedRef.current
+    ) {
+      const audioEl = nativeAudioRef.current;
+      const vid = activeVideoIdRef.current;
+      const resumePos = audioEl.currentTime || currentTimeRef.current || 0;
+      const wasPlaying = isPlayingRef.current && !isUserExplicitlyPausedRef.current;
+      const resolvedQ = resolveEffectiveAudioQuality(quality);
+      const reqId = playRequestIdRef.current;
+
+      if (resumePos > 1) audioEl.muted = true;
+      let restored = false;
+      const onReadyRestore = () => {
+        if (restored || reqId !== playRequestIdRef.current) return;
+        restored = true;
+        try {
+          if (resumePos > 1 && Number.isFinite(audioEl.duration) && resumePos < audioEl.duration - 1) {
+            audioEl.currentTime = resumePos;
+          }
+        } catch {}
+        audioEl.muted = isMutedRef.current;
+      };
+      audioEl.addEventListener("loadedmetadata", onReadyRestore, { once: true });
+      audioEl.addEventListener("canplay", onReadyRestore, { once: true });
+      audioEl.src = `/api/stream?id=${encodeURIComponent(vid)}&quality=${resolvedQ}&r=${Date.now()}`;
+      audioEl.load();
+      if (wasPlaying) {
+        audioEl.play().catch(() => {});
+      }
+    }
+
+    showToast(`Kualitas audio: ${labelMap[quality]}`);
+  };
+
+  const saveRecentSearch = (entry: {
+    id: string;
+    type: "query" | "song" | "artist" | "album";
+    label: string;
+    subtitle?: string;
+    cover?: string;
+    payload?: any;
+  }) => {
+    const cleanLabel = (entry.label || "").trim();
+    if (!cleanLabel) return;
+    setRecentSearches((prev) => {
+      const dedupeKey = `${entry.type}::${cleanLabel.toLowerCase()}`;
+      const filtered = prev.filter((item) => `${item.type}::${item.label.toLowerCase()}` !== dedupeKey);
+      const next = [{ ...entry, label: cleanLabel }, ...filtered].slice(0, 12);
+      try {
+        localStorage.setItem("brnsic_recent_searches", JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  };
+
+  const removeRecentSearch = (id: string) => {
+    setRecentSearches((prev) => {
+      const next = prev.filter((item) => item.id !== id);
+      try {
+        localStorage.setItem("brnsic_recent_searches", JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  };
+
+  const clearRecentSearches = () => {
+    setRecentSearches([]);
+    try {
+      localStorage.removeItem("brnsic_recent_searches");
+    } catch {}
+  };
+
+  const formatPlayCount = (count?: number): string => {
+    if (!count || count < 1000) return "";
+    if (count >= 1_000_000_000) return `${(count / 1_000_000_000).toFixed(1).replace(/\.0$/, "").replace(".", ",")} M diputar`;
+    if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1).replace(/\.0$/, "").replace(".", ",")} jt diputar`;
+    return `${Math.round(count / 1_000)} rb diputar`;
+  };
+
+  const startVoiceSearch = () => {
+    if (typeof window === "undefined") return;
+    const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRec) {
+      showToast("Browser ini belum mendukung pencarian suara");
+      return;
+    }
+    if (isVoiceListening && voiceRecognitionRef.current) {
+      try {
+        voiceRecognitionRef.current.stop();
+      } catch {}
+      setIsVoiceListening(false);
+      return;
+    }
+    try {
+      const rec = new SpeechRec();
+      rec.lang = "id-ID";
+      rec.interimResults = true;
+      rec.maxAlternatives = 1;
+      voiceRecognitionRef.current = rec;
+      setIsVoiceListening(true);
+      showToast("Mendengarkan... ucapkan judul lagu, artis, atau lirik");
+      rec.onresult = (event: any) => {
+        const transcript = Array.from(event.results || [])
+          .map((r: any) => r?.[0]?.transcript || "")
+          .join(" ")
+          .trim();
+        if (transcript) {
+          setSearchQuery(transcript);
+          setCurrentView("search");
+          const isFinal = Boolean(event.results?.[event.results.length - 1]?.isFinal);
+          if (isFinal) {
+            setIsSearchDropdownOpen(false);
+            saveRecentSearch({ id: `q-${transcript.toLowerCase()}`, type: "query", label: transcript });
+            performSearch(transcript);
+          }
+        }
+      };
+      rec.onerror = () => {
+        setIsVoiceListening(false);
+      };
+      rec.onend = () => {
+        setIsVoiceListening(false);
+      };
+      rec.start();
+    } catch {
+      setIsVoiceListening(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!isSearchDropdownOpen) return;
+    const onDocDown = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      const inDesktop = desktopSearchBoxRef.current?.contains(target);
+      const inMobile = mobileSearchBoxRef.current?.contains(target);
+      if (!inDesktop && !inMobile) {
+        setIsSearchDropdownOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocDown);
+    document.addEventListener("touchstart", onDocDown, { passive: true });
+    return () => {
+      document.removeEventListener("mousedown", onDocDown);
+      document.removeEventListener("touchstart", onDocDown);
+    };
+  }, [isSearchDropdownOpen]);
 
   const handleOpenApkWithSession = () => {
     if (typeof window === "undefined") return;
@@ -4719,7 +4960,7 @@ export default function BrnsicMusicPage() {
     if (isMutedRef.current) player.mute?.();
     else player.unMute?.();
     if (!isIOSClient()) player.setVolume?.(Math.round(volumeRef.current * 100));
-    const quality = isVideoHiddenRef.current ? "small" : "default";
+    const quality = getTargetYouTubeQuality();
     player.loadVideoById({
       videoId: id,
       startSeconds: Math.max(0, position),
@@ -4997,11 +5238,9 @@ export default function BrnsicMusicPage() {
                 hasTriggeredEndRef.current = false; // Safely unlock end trigger now that track is actively playing
                 consecutiveErrorsRef.current = 0; // Reset error streak on successful playback
                 startBackgroundKeepalive();
-                // Guarantee audio is unmuted cleanly & enforce low-bandwidth quality when video is hidden
+                // Guarantee audio is unmuted cleanly & apply user's preferred audio quality
                 try {
-                  if (isVideoHiddenRef.current) {
-                    event.target.setPlaybackQuality?.("small");
-                  }
+                  event.target.setPlaybackQuality?.(getTargetYouTubeQuality());
                   if (!isMutedRef.current) {
                     event.target.unMute?.();
                     pendingFadeInRef.current = false;
@@ -5244,7 +5483,8 @@ export default function BrnsicMusicPage() {
       const vid = activeVideoIdRef.current;
       if (!packagedPlaybackRef.current && vid) {
         const refreshFlag = forceRefresh || retryCountForRequestRef.current >= 2 ? "&refresh=1" : "";
-        audioEl.src = `/api/stream?id=${encodeURIComponent(vid)}${refreshFlag}&r=${Date.now()}`;
+        const resolvedQ = resolveEffectiveAudioQuality(audioQualityRef.current);
+        audioEl.src = `/api/stream?id=${encodeURIComponent(vid)}&quality=${resolvedQ}${refreshFlag}&r=${Date.now()}`;
       }
 
       // Mute momentarily during seek restore so user never hears a 0:00 audio blip before jumping back
@@ -6033,7 +6273,8 @@ export default function BrnsicMusicPage() {
         if (!isIOSClient()) {
           audioEl.volume = isMutedRef.current ? 0 : Math.max(0.1, volumeRef.current);
         }
-        audioEl.src = `/api/stream?id=${encodeURIComponent(vid)}`;
+        const resolvedQ = resolveEffectiveAudioQuality(audioQualityRef.current);
+        audioEl.src = `/api/stream?id=${encodeURIComponent(vid)}&quality=${resolvedQ}`;
         audioEl.load();
         audioEl
           .play()
@@ -6819,20 +7060,59 @@ export default function BrnsicMusicPage() {
     setSearchArtists([]);
     setSearchAlbums([]);
     setSearchSuggestions([]);
+    setLiveSuggestQueries([]);
+    setLiveSuggestEntities([]);
+    setIsSearchDropdownOpen(false);
+    setActiveSuggestIndex(-1);
     setSearchFilterTab("all");
     setSearchCorrectedQuery(null);
     setIsSearching(false);
     if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+    if (suggestDebounceRef.current) clearTimeout(suggestDebounceRef.current);
     if (searchAbortRef.current) {
       searchAbortRef.current.abort();
       searchAbortRef.current = null;
     }
+    if (suggestAbortRef.current) {
+      suggestAbortRef.current.abort();
+      suggestAbortRef.current = null;
+    }
   };
 
-  // SPOTIFY-LIKE INSTANT SEARCH WITH FUZZY & TYPO MATCHING (0ms Client Response!)
+  // Ultra-fast YouTube Music + Deezer as-you-type autocomplete (~110ms debounce)
+  const fetchLiveSuggestions = async (query: string) => {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      setLiveSuggestQueries([]);
+      setLiveSuggestEntities([]);
+      return;
+    }
+    if (suggestAbortRef.current) {
+      suggestAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    suggestAbortRef.current = controller;
+    try {
+      const res = await fetch(`/api/search/suggest?q=${encodeURIComponent(trimmed)}`, {
+        signal: controller.signal
+      });
+      if (controller.signal.aborted || latestSearchQueryRef.current !== trimmed) return;
+      const data = await res.json();
+      if (latestSearchQueryRef.current === trimmed) {
+        setLiveSuggestQueries(Array.isArray(data.queries) ? data.queries : []);
+        setLiveSuggestEntities(Array.isArray(data.entities) ? data.entities : []);
+      }
+    } catch (err: any) {
+      if (err?.name === "AbortError") return;
+    }
+  };
+
+  // SPOTIFY + YOUTUBE MUSIC INSTANT SEARCH WITH LIVE AUTOCOMPLETE, CACHE & FUZZY MATCHING
   const handleSearchInput = (query: string) => {
     setSearchQuery(query);
+    setActiveSuggestIndex(-1);
     if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+    if (suggestDebounceRef.current) clearTimeout(suggestDebounceRef.current);
 
     const trimmed = query.trim();
     if (!trimmed) {
@@ -6840,12 +7120,19 @@ export default function BrnsicMusicPage() {
       return;
     }
 
+    setIsSearchDropdownOpen(true);
     setCurrentView("search");
     if (typeof window !== "undefined" && window.innerWidth < 768) {
       setMobileNavTab("search");
     }
 
     latestSearchQueryRef.current = trimmed;
+
+    // 0. Fast as-you-type autocomplete suggestions (YTM + Deezer direct entities)
+    suggestDebounceRef.current = setTimeout(() => {
+      fetchLiveSuggestions(trimmed);
+    }, 110);
+
     const packaged = searchPackagedAudio(trimmed);
     if (packaged.length) {
       setSearchResults(packaged);
@@ -6854,6 +7141,21 @@ export default function BrnsicMusicPage() {
       setSearchAlbums([]);
       setSearchSuggestions([]);
       setSearchCorrectedQuery(null);
+      setIsSearching(false);
+      return;
+    }
+
+    // Check 3-minute LRU client search cache for 0ms repeat searches
+    const cacheKey = `${trimmed.toLowerCase()}::0`;
+    const cached = searchCacheRef.current.get(cacheKey);
+    if (cached && Date.now() - cached.ts < 180_000) {
+      const d = cached.data;
+      setSearchCorrectedQuery(d.correctedQuery || null);
+      setSearchResults(d.songs || d.results || []);
+      setSearchTopResult(d.topResult || null);
+      setSearchArtists(d.artists || []);
+      setSearchAlbums(d.albums || []);
+      setSearchSuggestions(d.suggestions || []);
       setIsSearching(false);
       return;
     }
@@ -6979,13 +7281,13 @@ export default function BrnsicMusicPage() {
     setSearchTopResult(uniqueInstant[0] ? { type: "song", ...uniqueInstant[0] } : null);
     setIsSearching(true);
 
-    // 2. Debounce background network search for expanded discovery & fuzzy correction
+    // 2. Debounce background network search for expanded discovery & neural spell-check
     searchDebounceRef.current = setTimeout(() => {
-      performSearch(trimmed, uniqueInstant);
-    }, 280);
+      performSearch(trimmed, uniqueInstant, false);
+    }, 240);
   };
 
-  const performSearch = async (query: string, existingInstant: any[] = []) => {
+  const performSearch = async (query: string, existingInstant: any[] = [], exactOnly = false) => {
     const q = query.trim();
     if (!q) {
       setSearchResults([]);
@@ -6998,16 +7300,40 @@ export default function BrnsicMusicPage() {
       return;
     }
     latestSearchQueryRef.current = q;
+
+    const cacheKey = `${q.toLowerCase()}::${exactOnly ? "1" : "0"}`;
+    const cached = searchCacheRef.current.get(cacheKey);
+    if (cached && Date.now() - cached.ts < 180_000) {
+      const data = cached.data;
+      setSearchCorrectedQuery(data.correctedQuery || null);
+      const fetchedSongs = data.songs || data.results || [];
+      setSearchResults(fetchedSongs.length > 0 ? fetchedSongs : existingInstant);
+      setSearchTopResult(data.topResult || null);
+      setSearchArtists(data.artists || []);
+      setSearchAlbums(data.albums || []);
+      setSearchSuggestions(data.suggestions || []);
+      setIsSearching(false);
+      return;
+    }
+
     if (searchAbortRef.current) {
       searchAbortRef.current.abort();
     }
     const controller = new AbortController();
     searchAbortRef.current = controller;
+    setIsSearching(true);
     try {
-      const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`, { signal: controller.signal });
+      const url = `/api/search?q=${encodeURIComponent(q)}${exactOnly ? "&exact=1" : ""}`;
+      const res = await fetch(url, { signal: controller.signal });
       if (controller.signal.aborted || latestSearchQueryRef.current !== q) return; // Stale keystroke response! Discard!
       const data = await res.json();
       if (latestSearchQueryRef.current === q) {
+        if (searchCacheRef.current.size > 40) {
+          const oldest = searchCacheRef.current.keys().next().value;
+          if (oldest) searchCacheRef.current.delete(oldest);
+        }
+        searchCacheRef.current.set(cacheKey, { data, ts: Date.now() });
+
         if (data.correctedQuery) {
           setSearchCorrectedQuery(data.correctedQuery);
         } else {
@@ -7043,6 +7369,17 @@ export default function BrnsicMusicPage() {
   const playSearchedSong = (song: any, index: number) => {
     hasUserStartedPlaybackRef.current = true;
     setHasUserStartedPlayback(true);
+    setIsSearchDropdownOpen(false);
+    if (song?.trackName || song?.title) {
+      saveRecentSearch({
+        id: `song-${song.trackId || song.id || `${song.artistName}-${song.trackName}`}`,
+        type: "song",
+        label: song.trackName || song.title,
+        subtitle: song.artistName || song.artist || "",
+        cover: song.artworkUrl100 || song.cover || "",
+        payload: song
+      });
+    }
     const packaged = getPackagedAudio(song.id ?? song.trackId);
     if (packaged) {
       const library = audioTracks.map((track) => ({ ...track, cover: "/app-icon.png" }));
@@ -7057,6 +7394,16 @@ export default function BrnsicMusicPage() {
   const handlePlayArtistTopResult = (artistItem: any) => {
     hasUserStartedPlaybackRef.current = true;
     setHasUserStartedPlayback(true);
+    setIsSearchDropdownOpen(false);
+    if (artistItem?.title || artistItem?.name) {
+      saveRecentSearch({
+        id: `artist-${artistItem.id || artistItem.title || artistItem.name}`,
+        type: "artist",
+        label: artistItem.title || artistItem.name,
+        subtitle: "Artis",
+        cover: artistItem.avatar || ""
+      });
+    }
     if (artistItem.topTracks && artistItem.topTracks.length > 0) {
       handlePlayFromList(artistItem.topTracks[0], artistItem.topTracks, 0);
     } else {
@@ -7836,8 +8183,8 @@ export default function BrnsicMusicPage() {
             </svg>
           </button>
 
-          {/* Instant Live Search Input */}
-          <div className="flex-1 relative flex items-center">
+          {/* Instant Live Search Input (Spotify + YouTube Music Autocomplete & Voice Search) */}
+          <div ref={desktopSearchBoxRef} className="flex-1 relative flex items-center">
             <svg
               className="absolute left-4 text-[#b3b3b3] pointer-events-none"
               width="18"
@@ -7856,32 +8203,197 @@ export default function BrnsicMusicPage() {
               autoComplete="off"
               autoCorrect="off"
               spellCheck="false"
-              placeholder="Cari lagu, artis, atau album..."
+              placeholder="Cari lagu, artis, album, atau potongan lirik..."
               value={searchQuery}
               onFocus={() => {
                 if (currentView !== "search") setCurrentView("search");
+                if (searchQuery.trim().length > 0) setIsSearchDropdownOpen(true);
               }}
               onChange={(e) => handleSearchInput(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter") {
+                const totalSuggest = liveSuggestQueries.length;
+                if (e.key === "ArrowDown" && isSearchDropdownOpen && totalSuggest > 0) {
+                  e.preventDefault();
+                  setActiveSuggestIndex((prev) => (prev + 1) % totalSuggest);
+                } else if (e.key === "ArrowUp" && isSearchDropdownOpen && totalSuggest > 0) {
+                  e.preventDefault();
+                  setActiveSuggestIndex((prev) => (prev <= 0 ? totalSuggest - 1 : prev - 1));
+                } else if (e.key === "Escape") {
+                  setIsSearchDropdownOpen(false);
+                  setActiveSuggestIndex(-1);
+                } else if (e.key === "Enter") {
+                  e.preventDefault();
                   if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
-                  performSearch(searchQuery);
+                  const chosen =
+                    activeSuggestIndex >= 0 && liveSuggestQueries[activeSuggestIndex]
+                      ? liveSuggestQueries[activeSuggestIndex]
+                      : searchQuery;
+                  const cleanChosen = chosen.trim();
+                  setIsSearchDropdownOpen(false);
+                  setActiveSuggestIndex(-1);
+                  if (cleanChosen) {
+                    setSearchQuery(cleanChosen);
+                    saveRecentSearch({ id: `q-${cleanChosen.toLowerCase()}`, type: "query", label: cleanChosen });
+                    performSearch(cleanChosen);
+                  }
                 }
               }}
-              className="w-full h-11 rounded-full bg-[#1f1f1f] hover:bg-[#2a2a2a] focus:bg-[#1f1f1f] border border-transparent focus:border-white px-11 text-sm text-white placeholder-[#b3b3b3] outline-none transition"
+              className="w-full h-11 rounded-full bg-[#1f1f1f] hover:bg-[#2a2a2a] focus:bg-[#1f1f1f] border border-transparent focus:border-white pl-11 pr-20 text-sm text-white placeholder-[#b3b3b3] outline-none transition"
             />
-            {searchQuery && (
-              <button
-                onClick={handleClearSearch}
-                className="absolute right-3.5 top-1/2 -translate-y-1/2 text-[#b3b3b3] hover:text-white p-1.5 flex items-center justify-center transition"
-                title="Hapus pencarian"
-              >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                  <line x1="18" y1="6" x2="6" y2="18"></line>
-                  <line x1="6" y1="6" x2="18" y2="18"></line>
-                </svg>
-              </button>
-            )}
+            <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={handleClearSearch}
+                  className="text-[#b3b3b3] hover:text-white p-1.5 flex items-center justify-center transition cursor-pointer"
+                  title="Hapus pencarian"
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                    <line x1="18" y1="6" x2="6" y2="18"></line>
+                    <line x1="6" y1="6" x2="18" y2="18"></line>
+                  </svg>
+                </button>
+              )}
+              {voiceSearchSupported && (
+                <button
+                  type="button"
+                  onClick={startVoiceSearch}
+                  className={`p-1.5 rounded-full flex items-center justify-center transition cursor-pointer ${
+                    isVoiceListening
+                      ? "bg-[#1ed760] text-black animate-pulse"
+                      : "text-[#b3b3b3] hover:text-white hover:bg-white/10"
+                  }`}
+                  title={isVoiceListening ? "Hentikan pencarian suara" : "Cari dengan suara"}
+                  aria-label="Cari dengan suara"
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
+                    <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                    <line x1="12" y1="19" x2="12" y2="23" />
+                    <line x1="8" y1="23" x2="16" y2="23" />
+                  </svg>
+                </button>
+              )}
+            </div>
+
+            {/* Live YouTube Music + Spotify Autocomplete Dropdown */}
+            {isSearchDropdownOpen &&
+              searchQuery.trim().length > 0 &&
+              (liveSuggestQueries.length > 0 || liveSuggestEntities.length > 0) && (
+                <div className="absolute left-0 right-0 top-[48px] bg-[#121212] border border-white/15 rounded-2xl shadow-[0_20px_56px_rgba(0,0,0,0.92)] overflow-hidden z-[60] py-1.5">
+                  {liveSuggestQueries.length > 0 && (
+                    <div className="flex flex-col">
+                      {liveSuggestQueries.slice(0, 5).map((sugg, idx) => (
+                        <div
+                          key={`${sugg}-${idx}`}
+                          className={`flex items-center justify-between gap-2 px-3.5 py-2 text-xs transition cursor-pointer ${
+                            activeSuggestIndex === idx ? "bg-white/15 text-white" : "text-white/85 hover:bg-white/10"
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSearchQuery(sugg);
+                              setIsSearchDropdownOpen(false);
+                              setActiveSuggestIndex(-1);
+                              saveRecentSearch({ id: `q-${sugg.toLowerCase()}`, type: "query", label: sugg });
+                              performSearch(sugg);
+                            }}
+                            className="flex items-center gap-2.5 flex-1 min-w-0 text-left cursor-pointer"
+                          >
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" className="text-white/45 flex-shrink-0">
+                              <circle cx="11" cy="11" r="8" />
+                              <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                            </svg>
+                            <span className="truncate font-medium">{sugg}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleSearchInput(sugg);
+                            }}
+                            title="Isi ke kotak pencarian"
+                            className="p-1 text-white/40 hover:text-white transition cursor-pointer flex-shrink-0"
+                          >
+                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+                              <line x1="17" y1="17" x2="7" y2="7" />
+                              <polyline points="7 17 7 7 17 7" />
+                            </svg>
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {liveSuggestEntities.length > 0 && (
+                    <div className={liveSuggestQueries.length > 0 ? "border-t border-white/10 mt-1 pt-1" : ""}>
+                      {liveSuggestEntities.slice(0, 4).map((ent, idx) =>
+                        ent.type === "artist" ? (
+                          <button
+                            key={ent.id || idx}
+                            type="button"
+                            onClick={() => {
+                              setSearchQuery(ent.name);
+                              setIsSearchDropdownOpen(false);
+                              saveRecentSearch({
+                                id: `artist-${ent.id || ent.name}`,
+                                type: "artist",
+                                label: ent.name,
+                                subtitle: "Artis",
+                                cover: ent.avatar
+                              });
+                              performSearch(ent.name);
+                            }}
+                            className="w-full flex items-center gap-3 px-3.5 py-2 hover:bg-white/10 text-left transition cursor-pointer"
+                          >
+                            <img
+                              src={ent.avatar || BRNSIC_APP_ICON_B64}
+                              alt={ent.name}
+                              onError={handleImgError}
+                              className="w-8 h-8 rounded-full object-cover flex-shrink-0"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs font-bold text-white truncate">{ent.name}</div>
+                              <div className="text-[10.5px] text-white/50">Artis</div>
+                            </div>
+                          </button>
+                        ) : (
+                          <button
+                            key={ent.trackId || idx}
+                            type="button"
+                            onClick={() => {
+                              setIsSearchDropdownOpen(false);
+                              playSearchedSong(ent, 0);
+                            }}
+                            className="w-full flex items-center gap-3 px-3.5 py-2 hover:bg-white/10 text-left transition cursor-pointer group"
+                          >
+                            <img
+                              src={ent.artworkUrl100 || BRNSIC_APP_ICON_B64}
+                              alt={ent.trackName}
+                              onError={handleImgError}
+                              className="w-8 h-8 rounded-md object-cover flex-shrink-0"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs font-bold text-white group-hover:text-[#1ed760] truncate transition">
+                                {ent.trackName}
+                              </div>
+                              <div className="text-[10.5px] text-white/55 truncate">
+                                Lagu &bull; {ent.artistName}
+                              </div>
+                            </div>
+                            <span className="w-6 h-6 rounded-full bg-[#1ed760]/15 text-[#1ed760] group-hover:bg-[#1ed760] group-hover:text-black flex items-center justify-center flex-shrink-0 transition">
+                              <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor">
+                                <path d="M8 5v14l11-7z" />
+                              </svg>
+                            </span>
+                          </button>
+                        )
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
           </div>
         </div>
 
@@ -9867,12 +10379,17 @@ export default function BrnsicMusicPage() {
           {/* VIEW: SEARCH RESULTS (UNIVERSAL ITUNES + YOUTUBE INDIE RESULTS) */}
           {currentView === "search" && (
             <div className="p-4 sm:p-6 flex flex-col gap-6">
-              <div className="md:hidden">
+              <div ref={mobileSearchBoxRef} className="md:hidden relative">
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
                     if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
-                    performSearch(searchQuery);
+                    const cleanQ = searchQuery.trim();
+                    setIsSearchDropdownOpen(false);
+                    if (cleanQ) {
+                      saveRecentSearch({ id: `q-${cleanQ.toLowerCase()}`, type: "query", label: cleanQ });
+                      performSearch(cleanQ);
+                    }
                   }}
                   className="relative flex items-center w-full"
                 >
@@ -9895,26 +10412,131 @@ export default function BrnsicMusicPage() {
                     autoComplete="off"
                     autoCorrect="off"
                     spellCheck="false"
-                    placeholder="Cari lagu, artis, atau album..."
-                    aria-label="Cari lagu, artis, atau album"
+                    placeholder="Cari lagu, artis, album, atau lirik..."
+                    aria-label="Cari lagu, artis, album, atau lirik"
                     value={searchQuery}
+                    onFocus={() => {
+                      if (searchQuery.trim().length > 0) setIsSearchDropdownOpen(true);
+                    }}
                     onChange={(e) => handleSearchInput(e.target.value)}
-                    className="w-full h-12 rounded-xl bg-[#181818] pl-11 pr-12 text-base text-white placeholder-[#b3b3b3] outline-none border border-white/15 focus:border-white/70 transition-colors"
+                    className="w-full h-12 rounded-xl bg-[#181818] pl-11 pr-20 text-base text-white placeholder-[#b3b3b3] outline-none border border-white/15 focus:border-white/70 transition-colors"
                   />
-                  {searchQuery && (
-                    <button
-                      type="button"
-                      onClick={handleClearSearch}
-                      className="absolute right-0 top-1/2 -translate-y-1/2 size-11 rounded-lg text-[#b3b3b3] hover:text-white flex items-center justify-center transition-colors"
-                      title="Hapus pencarian"
-                    >
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                        <line x1="18" y1="6" x2="6" y2="18"></line>
-                        <line x1="6" y1="6" x2="18" y2="18"></line>
-                      </svg>
-                    </button>
-                  )}
+                  <div className="absolute right-1 top-1/2 -translate-y-1/2 flex items-center">
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={handleClearSearch}
+                        className="size-10 rounded-lg text-[#b3b3b3] hover:text-white flex items-center justify-center transition-colors"
+                        title="Hapus pencarian"
+                      >
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                          <line x1="18" y1="6" x2="6" y2="18"></line>
+                          <line x1="6" y1="6" x2="18" y2="18"></line>
+                        </svg>
+                      </button>
+                    )}
+                    {voiceSearchSupported && (
+                      <button
+                        type="button"
+                        onClick={startVoiceSearch}
+                        className={`size-10 rounded-lg flex items-center justify-center transition-colors ${
+                          isVoiceListening ? "text-[#1ed760] animate-pulse" : "text-[#b3b3b3] hover:text-white"
+                        }`}
+                        title="Cari dengan suara"
+                        aria-label="Cari dengan suara"
+                      >
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
+                          <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                          <line x1="12" y1="19" x2="12" y2="23" />
+                          <line x1="8" y1="23" x2="16" y2="23" />
+                        </svg>
+                      </button>
+                    )}
+                  </div>
                 </form>
+
+                {/* Mobile Live Autocomplete Suggestions */}
+                {isSearchDropdownOpen &&
+                  searchQuery.trim().length > 0 &&
+                  (liveSuggestQueries.length > 0 || liveSuggestEntities.length > 0) && (
+                    <div className="mt-2 bg-[#121212] border border-white/15 rounded-2xl shadow-2xl overflow-hidden py-1">
+                      {liveSuggestQueries.slice(0, 4).map((sugg, idx) => (
+                        <div key={`${sugg}-${idx}`} className="flex items-center justify-between gap-2 px-3.5 py-2.5 active:bg-white/10">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSearchQuery(sugg);
+                              setIsSearchDropdownOpen(false);
+                              saveRecentSearch({ id: `q-${sugg.toLowerCase()}`, type: "query", label: sugg });
+                              performSearch(sugg);
+                            }}
+                            className="flex items-center gap-2.5 flex-1 min-w-0 text-left"
+                          >
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" className="text-white/45 flex-shrink-0">
+                              <circle cx="11" cy="11" r="8" />
+                              <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                            </svg>
+                            <span className="text-xs font-medium text-white/90 truncate">{sugg}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSearchInput(sugg)}
+                            className="p-1 text-white/40 hover:text-white flex-shrink-0"
+                            aria-label="Isi saran ke pencarian"
+                          >
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+                              <line x1="17" y1="17" x2="7" y2="7" />
+                              <polyline points="7 17 7 7 17 7" />
+                            </svg>
+                          </button>
+                        </div>
+                      ))}
+                      {liveSuggestEntities.slice(0, 3).map((ent, idx) =>
+                        ent.type === "artist" ? (
+                          <button
+                            key={ent.id || idx}
+                            type="button"
+                            onClick={() => {
+                              setSearchQuery(ent.name);
+                              setIsSearchDropdownOpen(false);
+                              saveRecentSearch({
+                                id: `artist-${ent.id || ent.name}`,
+                                type: "artist",
+                                label: ent.name,
+                                subtitle: "Artis",
+                                cover: ent.avatar
+                              });
+                              performSearch(ent.name);
+                            }}
+                            className="w-full flex items-center gap-3 px-3.5 py-2 border-t border-white/5 active:bg-white/10 text-left"
+                          >
+                            <img src={ent.avatar || BRNSIC_APP_ICON_B64} alt={ent.name} onError={handleImgError} className="w-8 h-8 rounded-full object-cover flex-shrink-0" />
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs font-bold text-white truncate">{ent.name}</div>
+                              <div className="text-[10px] text-white/50">Artis</div>
+                            </div>
+                          </button>
+                        ) : (
+                          <button
+                            key={ent.trackId || idx}
+                            type="button"
+                            onClick={() => {
+                              setIsSearchDropdownOpen(false);
+                              playSearchedSong(ent, 0);
+                            }}
+                            className="w-full flex items-center gap-3 px-3.5 py-2 border-t border-white/5 active:bg-white/10 text-left"
+                          >
+                            <img src={ent.artworkUrl100 || BRNSIC_APP_ICON_B64} alt={ent.trackName} onError={handleImgError} className="w-8 h-8 rounded-md object-cover flex-shrink-0" />
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs font-bold text-white truncate">{ent.trackName}</div>
+                              <div className="text-[10px] text-white/55 truncate">Lagu &bull; {ent.artistName}</div>
+                            </div>
+                          </button>
+                        )
+                      )}
+                    </div>
+                  )}
               </div>
 
               {/* SEARCH TABS & LIVE SUGGESTIONS BAR */}
@@ -9953,6 +10575,8 @@ export default function BrnsicMusicPage() {
                           key={idx}
                           onClick={() => {
                             setSearchQuery(sugg);
+                            setIsSearchDropdownOpen(false);
+                            saveRecentSearch({ id: `q-${sugg.toLowerCase()}`, type: "query", label: sugg });
                             performSearch(sugg);
                           }}
                           className="px-3 py-1 rounded-full bg-white/5 hover:bg-white/15 text-white/80 hover:text-white border border-white/5 text-[11px] font-medium transition cursor-pointer flex-shrink-0 flex items-center gap-1"
@@ -9977,11 +10601,32 @@ export default function BrnsicMusicPage() {
                         Hasil untuk “{searchQuery}”
                       </h1>
                       {searchCorrectedQuery && (
-                        <p className="text-xs text-[#1ed760] font-semibold mt-1 flex items-center gap-1.5">
-                          <span>Menampilkan hasil teratas untuk</span>
-                          <span className="font-bold underline italic capitalize">&quot;{searchCorrectedQuery}&quot;</span>
-                          <span className="text-white/40 text-[10px]">(koreksi otomatis ejaan)</span>
-                        </p>
+                        <div className="text-xs text-[#1ed760] font-semibold mt-1 flex flex-wrap items-center gap-1.5">
+                          <span>Menampilkan hasil untuk</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSearchQuery(searchCorrectedQuery);
+                              setIsSearchDropdownOpen(false);
+                              saveRecentSearch({ id: `q-${searchCorrectedQuery.toLowerCase()}`, type: "query", label: searchCorrectedQuery });
+                              performSearch(searchCorrectedQuery);
+                            }}
+                            className="font-bold underline italic cursor-pointer hover:text-white transition"
+                          >
+                            &quot;{searchCorrectedQuery}&quot;
+                          </button>
+                          <span className="text-white/35">&bull;</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsSearchDropdownOpen(false);
+                              performSearch(searchQuery, [], true);
+                            }}
+                            className="text-white/60 hover:text-white underline text-[11px] cursor-pointer transition"
+                          >
+                            Tetap cari &quot;{searchQuery}&quot;
+                          </button>
+                        </div>
                       )}
                     </div>
                     {isSearching && searchResults.length > 0 && (
@@ -9991,7 +10636,7 @@ export default function BrnsicMusicPage() {
 
                   {isSearching && searchResults.length === 0 ? (
                     <div role="status" className="py-20 flex items-center justify-center">
-                      <BrnsicLoader size="lg" text="Mencari lagu, artis, atau album…" />
+                      <BrnsicLoader size="lg" text="Mencari lagu, artis, album, atau lirik…" />
                     </div>
                   ) : searchResults.length > 0 || searchArtists.length > 0 || searchAlbums.length > 0 ? (
                     <>
@@ -10077,7 +10722,15 @@ export default function BrnsicMusicPage() {
                                       />
                                       <span className="min-w-0 flex-1">
                                         <span className="block line-clamp-2 text-base font-extrabold leading-tight">{searchTopResult.trackName}</span>
-                                        <span className="mt-1 block truncate text-sm text-[#b3b3b3]">{searchTopResult.artistName}</span>
+                                        <span className="mt-1 block truncate text-sm text-[#b3b3b3]">
+                                          {searchTopResult.artistName}
+                                          {formatPlayCount(searchTopResult.playCount) ? ` • ${formatPlayCount(searchTopResult.playCount)}` : ""}
+                                        </span>
+                                        {searchTopResult.matchedLyric && (
+                                          <span className="mt-1 inline-block max-w-full truncate rounded-md bg-[#1ed760]/12 px-1.5 py-0.5 text-[10.5px] font-medium text-[#1ed760]">
+                                            Lirik: &ldquo;{searchTopResult.matchedLyric}&rdquo;
+                                          </span>
+                                        )}
                                       </span>
                                       <span aria-hidden="true" className="grid size-11 shrink-0 place-items-center rounded-full bg-[#1ed760] text-black transition-colors group-hover:bg-[#44e17a] group-active:bg-[#18ba51]">
                                         <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor">
@@ -10132,7 +10785,13 @@ export default function BrnsicMusicPage() {
                                         </div>
                                         <div className="text-xs text-[#b3b3b3] truncate">
                                           {song.artistName}
+                                          {formatPlayCount(song.playCount) ? ` • ${formatPlayCount(song.playCount)}` : ""}
                                         </div>
+                                        {song.matchedLyric && (
+                                          <div className="text-[10.5px] text-[#1ed760]/90 truncate mt-0.5">
+                                            Lirik: &ldquo;{song.matchedLyric}&rdquo;
+                                          </div>
+                                        )}
                                       </div>
                                     </div>
                                     <div className="flex items-center gap-1.5 flex-shrink-0">
@@ -10544,6 +11203,86 @@ export default function BrnsicMusicPage() {
                 </div>
               ) : (
                 <div className="flex flex-col gap-6">
+                  {/* RECENT SEARCHES (SPOTIFY & YOUTUBE MUSIC STYLE) */}
+                  {recentSearches.length > 0 && (
+                    <div>
+                      <div className="flex items-center justify-between mb-3">
+                        <h2 className="text-xs font-black uppercase tracking-wider text-white/50">
+                          Pencarian Terakhir
+                        </h2>
+                        <button
+                          type="button"
+                          onClick={clearRecentSearches}
+                          className="text-[11px] font-bold text-white/45 hover:text-white transition cursor-pointer"
+                        >
+                          Hapus semua
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                        {recentSearches.slice(0, 9).map((item) => (
+                          <div
+                            key={item.id}
+                            className="flex items-center justify-between gap-2 p-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/5 transition group"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (item.type === "song" && item.payload) {
+                                  playSearchedSong(item.payload, 0);
+                                } else {
+                                  setSearchQuery(item.label);
+                                  setIsSearchDropdownOpen(false);
+                                  performSearch(item.label);
+                                }
+                              }}
+                              className="flex items-center gap-2.5 flex-1 min-w-0 text-left cursor-pointer"
+                            >
+                              {item.cover ? (
+                                <img
+                                  src={item.cover}
+                                  alt={item.label}
+                                  onError={handleImgError}
+                                  className={`w-9 h-9 object-cover flex-shrink-0 ${
+                                    item.type === "artist" ? "rounded-full" : "rounded-lg"
+                                  }`}
+                                />
+                              ) : (
+                                <div className="w-9 h-9 rounded-lg bg-white/10 flex items-center justify-center text-white/60 flex-shrink-0">
+                                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                                    <circle cx="12" cy="12" r="9" />
+                                    <polyline points="12 7 12 12 15 15" />
+                                  </svg>
+                                </div>
+                              )}
+                              <div className="min-w-0 flex-1">
+                                <div className="text-xs font-bold text-white group-hover:text-[#1ed760] truncate transition">
+                                  {item.label}
+                                </div>
+                                <div className="text-[10.5px] text-white/50 truncate">
+                                  {item.subtitle || (item.type === "query" ? "Pencarian" : item.type === "artist" ? "Artis" : "Lagu")}
+                                </div>
+                              </div>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                removeRecentSearch(item.id);
+                              }}
+                              aria-label={`Hapus ${item.label} dari pencarian terakhir`}
+                              className="p-1.5 rounded-full text-white/35 hover:text-white hover:bg-white/10 transition cursor-pointer flex-shrink-0"
+                            >
+                              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
+                                <line x1="18" y1="6" x2="6" y2="18" />
+                                <line x1="6" y1="6" x2="18" y2="18" />
+                              </svg>
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   {/* TRENDING QUICK SEARCH CHIPS */}
                   <div>
                     <h2 className="text-xs font-black uppercase tracking-wider text-white/50 mb-3">
@@ -12689,13 +13428,17 @@ export default function BrnsicMusicPage() {
                 <span className="text-white/40 text-[11px] font-semibold">{dislikedTracks.length} lagu &rsaquo;</span>
               </button>
 
-              {/* Dynamic Island Settings Card - Adaptive for Android APK & Web/Laptop */}
-              <div className="bg-white/5 border border-white/10 rounded-2xl p-3.5 flex flex-col gap-2.5">
+              {/* Dynamic Island Settings Card - Android APK (always) & Web Desktop Only (>= 1024px) */}
+              <div
+                className={`bg-white/5 border border-white/10 rounded-2xl p-3.5 flex-col gap-2.5 ${
+                  isInsideNativeApk ? "flex" : "hidden lg:flex"
+                }`}
+              >
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <span className="w-2.5 h-2.5 rounded-full bg-[#1ed760] animate-pulse"></span>
                     <span className="text-xs font-bold text-white">
-                      {isInsideNativeApk ? "Dynamic Island (Layar Utama)" : "Dynamic Island (Web & Laptop)"}
+                      {isInsideNativeApk ? "Dynamic Island (Layar Utama)" : "Dynamic Island (Desktop & Laptop)"}
                     </span>
                   </div>
                   <button
@@ -12714,8 +13457,8 @@ export default function BrnsicMusicPage() {
 
                 <p className="text-[11px] text-[#b3b3b3] leading-relaxed">
                   {isInsideNativeApk
-                    ? "Kapsul mengambang di layar HP saat memutar musik di latar belakang. Matikan jika HP kamu sudah memiliki Dynamic Island bawaan."
-                    : "Kapsul kontrol musik adaptif yang otomatis menyesuaikan ukuran layar laptop dan desktop kamu."}
+                    ? "Kapsul mengambang simetris yang menyesuaikan ukuran inci & rasio layar HP kamu. Matikan jika HP sudah memiliki kapsul bawaan."
+                    : "Kapsul kontrol musik adaptif khusus tampilan desktop & laptop (otomatis disembunyikan di layar HP)."}
                 </p>
 
                 {isDynamicIslandEnabled && (
@@ -12771,6 +13514,59 @@ export default function BrnsicMusicPage() {
                 )}
               </div>
 
+              {/* Audio Quality Settings Card (Spotify / YouTube Music Style) */}
+              <div className="bg-white/5 border border-white/10 rounded-2xl p-3.5 flex flex-col gap-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="w-2.5 h-2.5 rounded-full bg-[#1ed760]"></span>
+                    <span className="text-xs font-bold text-white">Kualitas Audio</span>
+                  </div>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#1ed760]/15 text-[#1ed760] border border-[#1ed760]/25">
+                    {audioQuality === "auto"
+                      ? "Otomatis"
+                      : audioQuality === "low"
+                      ? "Hemat ~64k"
+                      : audioQuality === "normal"
+                      ? "Normal ~128k"
+                      : "Tinggi HD"}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-4 gap-1.5">
+                  {(
+                    [
+                      { id: "auto", label: "Otomatis" },
+                      { id: "low", label: "Hemat" },
+                      { id: "normal", label: "Normal" },
+                      { id: "high", label: "Tinggi" }
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => handleChangeAudioQuality(opt.id)}
+                      className={`py-1.5 px-1.5 rounded-lg text-[10px] font-bold transition text-center cursor-pointer ${
+                        audioQuality === opt.id
+                          ? "bg-[#1ed760] text-black shadow-sm"
+                          : "bg-white/10 text-white/80 hover:bg-white/20"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                <p className="text-[11px] text-[#b3b3b3] leading-relaxed">
+                  {audioQuality === "auto"
+                    ? "Menyesuaikan kualitas suara secara otomatis berdasarkan kecepatan internet agar tetap jernih & bebas patah-patah."
+                    : audioQuality === "low"
+                    ? "Hemat kuota (~64 kbps). Paling ringan & stabil saat sinyal seluler lemah."
+                    : audioQuality === "normal"
+                    ? "Seimbang (~128 kbps AAC). Kejernihan standar harian dengan konsumsi data ringan."
+                    : "Kualitas tertinggi (~256 kbps / HD). Detail vokal & bass maksimal, cocok untuk Wi-Fi atau 4G/5G stabil."}
+                </p>
+              </div>
+
               {/* Video Visibility Toggle Card (Audio-First / Hide Video) */}
               <div className="bg-white/5 border border-white/10 rounded-2xl p-3.5 flex flex-col gap-2">
                 <div className="flex items-center justify-between">
@@ -12793,7 +13589,7 @@ export default function BrnsicMusicPage() {
                   </button>
                 </div>
                 <p className="text-[11px] text-[#b3b3b3] leading-relaxed">
-                  Menyembunyikan kotak video YouTube &amp; menurunkan kualitas video agar audio lebih lancar tanpa patah-patah.
+                  Menyembunyikan kotak video YouTube agar fokus mendengarkan musik &amp; audio tetap lancar tanpa patah-patah.
                 </p>
               </div>
 

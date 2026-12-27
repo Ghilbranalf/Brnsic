@@ -15,15 +15,15 @@ export async function GET() {
   } catch (e) {}
 
   return NextResponse.json({
-    version: "4.0.9",
-    versionCode: 27,
-    minVersionCode: 27,
-    releaseDate: "2026-12-26",
-    title: "Pembaruan Wajib Brnsic v4.0.9",
-    notes: "Pembaruan wajib v4.0.9: Audio lebih lancar tanpa patah-patah/mati di latar belakang (perbaikan AudioFocus & pause loop), Dynamic Island baru lebih halus + hadir di Web Laptop, mode Sembunyikan Video, dan auto-login Web ke APK tanpa login ulang.",
+    version: "4.1.0",
+    versionCode: 28,
+    minVersionCode: 28,
+    releaseDate: "2026-12-27",
+    title: "Pembaruan Wajib Brnsic v4.1.0",
+    notes: "Pembaruan v4.1.0: Pencarian super cerdas ala YouTube Music & Spotify (autocomplete real-time, koreksi ejaan neural, riwayat pencarian, cocok lirik & pencarian suara), pengaturan Kualitas Audio (Otomatis/Hemat/Normal/Tinggi), Web Dynamic Island khusus Desktop, dan Pill Dynamic Island Android simetris adaptif sesuai rasio & ukuran inci HP.",
     apkUrl: "/Brnsic.apk",
     apkSize,
     forceUpdate: true,
-    buildId: "20261226-audio-island-v409"
+    buildId: "20261227-search-quality-island-v410"
   });
 }

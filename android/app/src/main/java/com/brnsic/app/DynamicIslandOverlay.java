@@ -9,6 +9,7 @@ import android.graphics.Color;
 import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.graphics.drawable.ClipDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -19,12 +20,16 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
+import android.view.Display;
+import android.view.DisplayCutout;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
+import android.view.WindowInsets;
 import android.view.WindowManager;
+import android.view.WindowMetrics;
 import android.view.animation.DecelerateInterpolator;
 import android.view.animation.OvershootInterpolator;
 import android.widget.FrameLayout;
@@ -33,6 +38,7 @@ import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import java.lang.reflect.Method;
+import java.util.List;
 
 public class DynamicIslandOverlay {
 
@@ -44,8 +50,11 @@ public class DynamicIslandOverlay {
     private FrameLayout containerView;
     private LinearLayout collapsedPill;
     private LinearLayout expandedCard;
+    private int lastBuiltScreenW = 0;
+    private int lastBuiltScreenH = 0;
+    private DisplayProfile currentProfile = null;
 
-    // Collapsed components (Apple-style elongated capsule: Cover on Left + Spacer + Waveform on Right)
+    // Collapsed components (Symmetric Apple-style capsule: Cover on Left + Center Void + Equal-Width Waveform on Right)
     private ImageView collapsedCover;
     private WaveformView collapsedWave;
 
@@ -76,6 +85,29 @@ public class DynamicIslandOverlay {
     private String currentArtist = "Memutar di latar belakang";
     private long currentPositionMs = 0;
     private long currentDurationMs = 210000;
+
+    private static class DisplayProfile {
+        int realWidthPx;
+        int realHeightPx;
+        int shortSidePx;
+        float widthInches;
+        float heightInches;
+        float diagonalInches;
+        float aspectRatio;
+        float inchScale;
+        float ratioScale;
+        int statusBarHeightPx;
+        int cutoutWidthPx;
+        int cutoutHeightPx;
+        int cutoutTopPx;
+        int cutoutCenterOffsetPx;
+        int pillWidthPx;
+        int pillHeightPx;
+        int pillSideSlotPx;
+        int pillPadHorizPx;
+        int pillTopYPx;
+        int expandedCardWidthPx;
+    }
 
     private final Handler progressHandler = new Handler(Looper.getMainLooper());
     private final Runnable progressUpdater = new Runnable() {
@@ -116,8 +148,16 @@ public class DynamicIslandOverlay {
         if (isAdded) return;
 
         try {
-            if (containerView == null) {
+            DisplayProfile profile = computeDisplayProfile();
+            if (containerView == null ||
+                profile.realWidthPx != lastBuiltScreenW ||
+                profile.realHeightPx != lastBuiltScreenH) {
+                currentProfile = profile;
                 buildViews();
+                lastBuiltScreenW = profile.realWidthPx;
+                lastBuiltScreenH = profile.realHeightPx;
+            } else {
+                currentProfile = profile;
             }
 
             BrnsicAccessibilityService accService = BrnsicAccessibilityService.getInstance();
@@ -184,27 +224,33 @@ public class DynamicIslandOverlay {
     private void applyPositionConfigInternal() {
         if (layoutParams == null) return;
 
+        DisplayProfile profile = currentProfile != null ? currentProfile : computeDisplayProfile();
         String position = prefs.getString("overlay_position", "center");
         int offsetYExtra = prefs.getInt("overlay_offset_y", 0);
 
-        // Position high in the status bar / camera punch-hole zone like iOS Dynamic Island
-        int safeTopY = dpToPx(6) + offsetYExtra;
+        // Align symmetrically around the actual physical camera punch-hole or status bar vertical midpoint
+        int safeTopY = Math.max(dpToPx(2), profile.pillTopYPx + offsetYExtra);
+        int sideMargin = Math.max(dpToPx(10), Math.round(profile.shortSidePx * 0.032f));
 
         if (isExpanded) {
             // Always center expanded luxury card horizontally so it never clips off narrow/wide screens
             layoutParams.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
             layoutParams.x = 0;
+            layoutParams.y = Math.max(dpToPx(6), safeTopY);
         } else if ("left".equals(position)) {
             layoutParams.gravity = Gravity.TOP | Gravity.START;
-            layoutParams.x = dpToPx(14);
+            layoutParams.x = sideMargin;
+            layoutParams.y = safeTopY;
         } else if ("right".equals(position)) {
             layoutParams.gravity = Gravity.TOP | Gravity.END;
-            layoutParams.x = dpToPx(14);
+            layoutParams.x = sideMargin;
+            layoutParams.y = safeTopY;
         } else {
             layoutParams.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-            layoutParams.x = 0;
+            // Nudge horizontally ONLY if the centered punch-hole has a tiny hardware offset (<= 8dp)
+            layoutParams.x = profile.cutoutCenterOffsetPx;
+            layoutParams.y = safeTopY;
         }
-        layoutParams.y = safeTopY;
     }
 
     public void applyPositionConfig() {
@@ -424,30 +470,169 @@ public class DynamicIslandOverlay {
         containerView.addView(expandedCard);
     }
 
-    private int getScreenWidthPx() {
-        DisplayMetrics dm = context.getResources().getDisplayMetrics();
-        return dm != null ? dm.widthPixels : dpToPx(360);
+    private static float clamp(float val, float min, float max) {
+        return Math.max(min, Math.min(max, val));
+    }
+
+    private static int clampInt(int val, int min, int max) {
+        return Math.max(min, Math.min(max, val));
+    }
+
+    private int getStatusBarHeightPx() {
+        int resId = context.getResources().getIdentifier("status_bar_height", "dimen", "android");
+        if (resId > 0) {
+            int h = context.getResources().getDimensionPixelSize(resId);
+            if (h > 0) return h;
+        }
+        return dpToPx(28);
+    }
+
+    /**
+     * Computes real physical screen dimensions (width/height in inches, diagonal inches, aspect ratio)
+     * plus actual DisplayCutout geometry so the Dynamic Island pill looks balanced and 100% symmetrical
+     * (never lopsided / "gede sebelah") on every Android phone from 5.5" compact to 6.9" tall displays.
+     */
+    private DisplayProfile computeDisplayProfile() {
+        DisplayProfile p = new DisplayProfile();
+        DisplayMetrics realMetrics = new DisplayMetrics();
+        DisplayMetrics resMetrics = context.getResources().getDisplayMetrics();
+
+        int realW = resMetrics != null ? resMetrics.widthPixels : dpToPx(360);
+        int realH = resMetrics != null ? resMetrics.heightPixels : dpToPx(800);
+        float xdpi = resMetrics != null && resMetrics.xdpi > 100f ? resMetrics.xdpi : (resMetrics != null ? resMetrics.densityDpi : 400f);
+        float ydpi = resMetrics != null && resMetrics.ydpi > 100f ? resMetrics.ydpi : (resMetrics != null ? resMetrics.densityDpi : 400f);
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && windowManager != null) {
+                WindowMetrics wm = windowManager.getCurrentWindowMetrics();
+                Rect bounds = wm.getBounds();
+                if (bounds.width() > 0 && bounds.height() > 0) {
+                    realW = bounds.width();
+                    realH = bounds.height();
+                }
+                WindowInsets insets = wm.getWindowInsets();
+                DisplayCutout cutout = insets != null ? insets.getDisplayCutout() : null;
+                if (cutout != null) {
+                    List<Rect> rects = cutout.getBoundingRects();
+                    if (rects != null) {
+                        for (Rect r : rects) {
+                            if (r == null || r.width() <= 0 || r.height() <= 0) continue;
+                            // Inspect only top-edge camera punch-hole/notch near horizontal center
+                            if (r.top <= dpToPx(24) && r.width() < realW * 0.45f) {
+                                int screenCenter = realW / 2;
+                                int cutoutCenter = (r.left + r.right) / 2;
+                                int deltaFromCenter = cutoutCenter - screenCenter;
+                                if (Math.abs(deltaFromCenter) <= realW * 0.14f) {
+                                    p.cutoutWidthPx = r.width();
+                                    p.cutoutHeightPx = r.height();
+                                    p.cutoutTopPx = r.top;
+                                    // Tiny hardware tolerance alignment so lens sits centered inside pill
+                                    int maxNudge = dpToPx(8);
+                                    p.cutoutCenterOffsetPx = clampInt(deltaFromCenter, -maxNudge, maxNudge);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (windowManager != null) {
+                Display d = windowManager.getDefaultDisplay();
+                if (d != null) {
+                    d.getRealMetrics(realMetrics);
+                    if (realMetrics.widthPixels > 0 && realMetrics.heightPixels > 0) {
+                        realW = realMetrics.widthPixels;
+                        realH = realMetrics.heightPixels;
+                    }
+                    if (realMetrics.xdpi > 100f) xdpi = realMetrics.xdpi;
+                    if (realMetrics.ydpi > 100f) ydpi = realMetrics.ydpi;
+                }
+            }
+        } catch (Exception ignored) {}
+
+        p.realWidthPx = realW;
+        p.realHeightPx = realH;
+        p.shortSidePx = Math.min(realW, realH);
+        int longSidePx = Math.max(realW, realH);
+
+        // Guard against vendor ROMs reporting bogus xdpi/ydpi (e.g. 160 on a 440dpi OLED)
+        float fallbackDpi = resMetrics != null && resMetrics.densityDpi > 120 ? resMetrics.densityDpi : 400f;
+        float safeXdpi = (xdpi >= 160f && xdpi <= 800f) ? xdpi : fallbackDpi;
+        float safeYdpi = (ydpi >= 160f && ydpi <= 800f) ? ydpi : fallbackDpi;
+
+        p.widthInches = clamp(p.shortSidePx / safeXdpi, 2.15f, 3.85f);
+        p.heightInches = clamp(longSidePx / safeYdpi, 4.30f, 7.60f);
+        p.diagonalInches = (float) Math.hypot(p.widthInches, p.heightInches);
+        p.aspectRatio = longSidePx / (float) Math.max(1, p.shortSidePx);
+
+        // Normalized physical & aspect-ratio scale factors centered around a typical 6.45" 20:9 smartphone
+        p.inchScale = clamp(p.diagonalInches / 6.45f, 0.86f, 1.12f);
+        p.ratioScale = clamp(p.aspectRatio / 2.12f, 0.92f, 1.07f);
+        p.statusBarHeightPx = getStatusBarHeightPx();
+
+        // 1. Pill Height: proportionally wraps the physical camera cutout or centers neatly in status bar
+        int minPillH = Math.round(dpToPx(28) * p.inchScale);
+        int maxPillH = Math.round(dpToPx(37) * p.inchScale);
+        if (p.cutoutHeightPx > 0) {
+            int verticalWrap = Math.max(dpToPx(5), Math.round(p.cutoutHeightPx * 0.24f));
+            p.pillHeightPx = clampInt(p.cutoutHeightPx + verticalWrap, minPillH, maxPillH);
+            p.pillTopYPx = Math.max(dpToPx(2), p.cutoutTopPx - (p.pillHeightPx - p.cutoutHeightPx) / 2);
+        } else {
+            int targetFromStatus = Math.round(p.statusBarHeightPx * 0.78f * p.ratioScale);
+            p.pillHeightPx = clampInt(targetFromStatus, minPillH, maxPillH);
+            p.pillTopYPx = Math.max(dpToPx(4), (p.statusBarHeightPx - p.pillHeightPx) / 2);
+        }
+
+        // 2. Optical Left-Right Symmetry: Left Cover Slot == Right Waveform Slot (same width & padding!)
+        p.pillPadHorizPx = Math.max(dpToPx(7), Math.round(p.pillHeightPx * 0.25f));
+        p.pillSideSlotPx = Math.max(dpToPx(18), Math.round(p.pillHeightPx * 0.64f));
+
+        // 3. Pill Width: adapts smoothly to phone physical width (inches), aspect ratio & camera cutout width
+        //    so it never crowds left clock / right battery icons on narrow phones OR looks stubby on 6.8" screens.
+        float widthFraction = clamp(0.415f + (p.widthInches - 2.45f) * 0.055f, 0.405f, 0.475f);
+        if (p.aspectRatio >= 2.20f) {
+            // Very tall/narrow 20.5:9 or 21:9 phones get a slightly sleeker width fraction
+            widthFraction -= 0.018f;
+        } else if (p.aspectRatio <= 1.85f) {
+            // Wider 16:9 / 18:9 phones keep a clean compact silhouette
+            widthFraction -= 0.025f;
+        }
+        int targetPillW = Math.round(p.shortSidePx * widthFraction);
+        int minCenterVoid = Math.max(dpToPx(44), p.cutoutWidthPx + dpToPx(18));
+        int minWidthForSymmetry = (p.pillPadHorizPx * 2) + (p.pillSideSlotPx * 2) + minCenterVoid;
+        int maxAllowedW = Math.min(Math.round(dpToPx(204) * p.inchScale), Math.round(p.shortSidePx * 0.52f));
+        int minAllowedW = Math.max(Math.round(dpToPx(148) * p.inchScale), minWidthForSymmetry);
+        p.pillWidthPx = clampInt(targetPillW, Math.min(minAllowedW, maxAllowedW), maxAllowedW);
+
+        // 4. Expanded Card Width: proportional across compact 5.8" to large 6.9" devices
+        int targetCardW = Math.round(p.shortSidePx * 0.91f);
+        p.expandedCardWidthPx = clampInt(
+                targetCardW,
+                Math.round(dpToPx(284) * p.inchScale),
+                Math.min(Math.round(dpToPx(356) * p.inchScale), p.shortSidePx - dpToPx(20))
+        );
+
+        return p;
     }
 
     private LinearLayout buildCollapsedPill() {
+        DisplayProfile profile = currentProfile != null ? currentProfile : computeDisplayProfile();
+
         LinearLayout pill = new LinearLayout(context);
         pill.setOrientation(LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);
 
-        // Adaptive slim iOS Dynamic Island proportions across narrow and wide Android displays
-        int screenW = getScreenWidthPx();
-        int pillWidth = Math.max(dpToPx(176), Math.min(dpToPx(206), (int) (screenW * 0.54f)));
-        int pillHeight = dpToPx(36);
+        int pillWidth = profile.pillWidthPx;
+        int pillHeight = profile.pillHeightPx;
         LinearLayout.LayoutParams pillParams = new LinearLayout.LayoutParams(pillWidth, pillHeight);
         pill.setLayoutParams(pillParams);
 
-        int padHoriz = dpToPx(10);
-        int padVert = dpToPx(5);
+        int padHoriz = profile.pillPadHorizPx;
+        int padVert = Math.max(dpToPx(3), (pillHeight - profile.pillSideSlotPx) / 2);
         pill.setPadding(padHoriz, padVert, padHoriz, padVert);
 
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(Color.BLACK);
-        bg.setCornerRadius(dpToPx(18));
+        bg.setCornerRadius(pillHeight / 2f);
         bg.setStroke(dpToPx(1), Color.parseColor("#30FFFFFF"));
         pill.setBackground(bg);
 
@@ -455,23 +640,31 @@ public class DynamicIslandOverlay {
             pill.setElevation(dpToPx(14));
         }
 
-        // Cover on Left (24dp x 24dp, rounded 7dp)
-        int coverSize = dpToPx(24);
+        // LEFT SLOT (Exact same width as Right Slot -> 100% optical symmetry, zero "gede sebelah"!)
+        int sideSlot = profile.pillSideSlotPx;
+        FrameLayout leftSlot = new FrameLayout(context);
+        leftSlot.setLayoutParams(new LinearLayout.LayoutParams(sideSlot, sideSlot));
+        leftSlot.setClickable(false);
+        leftSlot.setFocusable(false);
+
         collapsedCover = new ImageView(context);
-        LinearLayout.LayoutParams coverParams = new LinearLayout.LayoutParams(coverSize, coverSize);
+        FrameLayout.LayoutParams coverParams = new FrameLayout.LayoutParams(sideSlot, sideSlot, Gravity.CENTER);
         collapsedCover.setLayoutParams(coverParams);
         collapsedCover.setScaleType(ImageView.ScaleType.CENTER_CROP);
         GradientDrawable coverBg = new GradientDrawable();
         coverBg.setColor(Color.parseColor("#1a1a1a"));
-        coverBg.setCornerRadius(dpToPx(7));
+        coverBg.setCornerRadius(Math.max(dpToPx(5), sideSlot * 0.30f));
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             collapsedCover.setClipToOutline(true);
         }
         collapsedCover.setBackground(coverBg);
         if (currentCover != null) collapsedCover.setImageBitmap(currentCover);
-        pill.addView(collapsedCover);
+        collapsedCover.setClickable(false);
+        collapsedCover.setFocusable(false);
+        leftSlot.addView(collapsedCover);
+        pill.addView(leftSlot);
 
-        // Center Void Spacer (Creates authentic Apple Dynamic Island elongated silhouette around camera cutout)
+        // CENTER VOID SPACER (Dead-center around camera punch-hole)
         View spacer = new View(context);
         LinearLayout.LayoutParams spacerParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.0f);
         spacer.setLayoutParams(spacerParams);
@@ -479,16 +672,20 @@ public class DynamicIslandOverlay {
         spacer.setFocusable(false);
         pill.addView(spacer);
 
-        // Live Dancing Waveform on Right (Crisp Warm White/Amber)
-        collapsedWave = new WaveformView(context, Color.parseColor("#F59E0B"));
-        LinearLayout.LayoutParams waveParams = new LinearLayout.LayoutParams(dpToPx(34), dpToPx(16));
+        // RIGHT SLOT (Exact same width = sideSlot as Left Cover Slot so left & right feel perfectly balanced!)
+        FrameLayout rightSlot = new FrameLayout(context);
+        rightSlot.setLayoutParams(new LinearLayout.LayoutParams(sideSlot, sideSlot));
+        rightSlot.setClickable(false);
+        rightSlot.setFocusable(false);
+
+        collapsedWave = new WaveformView(context, Color.parseColor("#F59E0B"), 5);
+        int waveHeight = Math.max(dpToPx(12), Math.round(sideSlot * 0.72f));
+        FrameLayout.LayoutParams waveParams = new FrameLayout.LayoutParams(sideSlot, waveHeight, Gravity.CENTER);
         collapsedWave.setLayoutParams(waveParams);
         collapsedWave.setClickable(false);
         collapsedWave.setFocusable(false);
-        pill.addView(collapsedWave);
-
-        collapsedCover.setClickable(false);
-        collapsedCover.setFocusable(false);
+        rightSlot.addView(collapsedWave);
+        pill.addView(rightSlot);
 
         pill.setClickable(true);
         pill.setFocusable(false);
@@ -575,21 +772,23 @@ public class DynamicIslandOverlay {
     }
 
     private LinearLayout buildExpandedCard() {
+        DisplayProfile profile = currentProfile != null ? currentProfile : computeDisplayProfile();
+
         LinearLayout card = new LinearLayout(context);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setGravity(Gravity.CENTER_HORIZONTAL);
 
-        int padH = dpToPx(18);
-        card.setPadding(padH, dpToPx(16), padH, dpToPx(12));
+        int padH = Math.round(dpToPx(17) * profile.inchScale);
+        card.setPadding(padH, Math.round(dpToPx(15) * profile.inchScale), padH, Math.round(dpToPx(12) * profile.inchScale));
 
-        // Responsive card width: fits cleanly on compact and large Android displays
-        int cardWidth = Math.max(dpToPx(296), Math.min(dpToPx(352), getScreenWidthPx() - dpToPx(24)));
+        // Responsive card width derived from physical screen profile
+        int cardWidth = profile.expandedCardWidthPx;
         LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(cardWidth, ViewGroup.LayoutParams.WRAP_CONTENT);
         card.setLayoutParams(cardParams);
 
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(Color.BLACK);
-        final int cardRadius = dpToPx(36);
+        final int cardRadius = Math.round(dpToPx(34) * profile.inchScale);
         bg.setCornerRadius(cardRadius);
         bg.setStroke(dpToPx(1), Color.parseColor("#33FFFFFF"));
         card.setBackground(bg);
@@ -937,9 +1136,9 @@ public class DynamicIslandOverlay {
     // --- Dynamic Music Waveform Visualizer View ---
     public static class WaveformView extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final int barCount = 7;
-        private final float[] currentHeights = new float[barCount];
-        private final float[] targetHeights = new float[barCount];
+        private final int barCount;
+        private final float[] currentHeights;
+        private final float[] targetHeights;
         private final java.util.Random random = new java.util.Random();
         private final Handler animHandler = new Handler(Looper.getMainLooper());
         private boolean isPlaying = false;
@@ -967,9 +1166,11 @@ public class DynamicIslandOverlay {
 
                 tickCount++;
                 if (tickCount % 2 == 0) {
+                    int centerIdx = barCount / 2;
                     for (int i = 0; i < barCount; i++) {
-                        float min = (i >= 2 && i <= 4) ? 0.45f : 0.25f;
-                        float max = (i >= 2 && i <= 4) ? 1.0f : 0.8f;
+                        boolean isCenterBand = Math.abs(i - centerIdx) <= 1;
+                        float min = isCenterBand ? 0.45f : 0.25f;
+                        float max = isCenterBand ? 1.0f : 0.78f;
                         targetHeights[i] = min + (random.nextFloat() * (max - min));
                     }
                 }
@@ -984,10 +1185,17 @@ public class DynamicIslandOverlay {
         };
 
         public WaveformView(Context context, int waveColor) {
+            this(context, waveColor, 7);
+        }
+
+        public WaveformView(Context context, int waveColor, int bars) {
             super(context);
+            this.barCount = Math.max(3, Math.min(9, bars));
+            this.currentHeights = new float[this.barCount];
+            this.targetHeights = new float[this.barCount];
             paint.setColor(waveColor);
             paint.setStyle(Paint.Style.FILL);
-            for (int i = 0; i < barCount; i++) {
+            for (int i = 0; i < this.barCount; i++) {
                 currentHeights[i] = 0.2f;
                 targetHeights[i] = 0.2f;
             }
@@ -1012,13 +1220,18 @@ public class DynamicIslandOverlay {
             int h = getHeight();
             if (w == 0 || h == 0) return;
 
-            float barW = dpToPx(3.0f);
-            float gap = dpToPx(2.5f);
+            // Proportionally fit bars inside the exact slot width so right waveform matches left cover width 1:1
+            float desiredBarW = dpToPx(2.6f);
+            float desiredGap = dpToPx(2.1f);
+            float desiredTotalW = (barCount * desiredBarW) + ((barCount - 1) * desiredGap);
+            float fitScale = desiredTotalW > w ? (w / desiredTotalW) : 1.0f;
+            float barW = Math.max(1.5f, desiredBarW * fitScale);
+            float gap = Math.max(1.2f, desiredGap * fitScale);
             float totalW = (barCount * barW) + ((barCount - 1) * gap);
             float startX = (w - totalW) / 2f;
 
             for (int i = 0; i < barCount; i++) {
-                float barH = Math.max(dpToPx(3), h * currentHeights[i]);
+                float barH = Math.max(barW, h * currentHeights[i]);
                 float left = startX + (i * (barW + gap));
                 float top = (h - barH) / 2f;
                 float right = left + barW;

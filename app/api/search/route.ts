@@ -371,6 +371,143 @@ async function searchYouTubeMusicSongs(query: string): Promise<any[]> {
   }
 }
 
+// Unfiltered YouTube Music search: extracts Google/YTM neural spell-check ("showingResultsFor" / "didYouMean")
+// AND YTM's official Top Result card (musicCardShelfRenderer) for global & Indonesian typo resilience.
+async function searchYouTubeMusicOverview(query: string): Promise<{
+  correctedQuery: string | null;
+  topCardSong: any | null;
+}> {
+  try {
+    const url = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false";
+    const body = {
+      context: {
+        client: { clientName: "WEB_REMIX", clientVersion: "1.20240410.01.00", hl: "id", gl: "ID" }
+      },
+      query
+    };
+    const data = await fetchJsonTimeout(
+      url,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        },
+        body: JSON.stringify(body),
+        next: { revalidate: 3600 }
+      },
+      2600
+    );
+    if (!data) return { correctedQuery: null, topCardSong: null };
+
+    let correctedQuery: string | null = null;
+    let topCardSong: any | null = null;
+    const queryIsJunk = JUNK_SEARCH_REGEX.test(query);
+
+    const walk = (o: any) => {
+      if (!o || typeof o !== "object") return;
+      if (!correctedQuery && o.showingResultsForRenderer) {
+        const r = o.showingResultsForRenderer;
+        const epQuery = r.correctedQueryEndpoint?.searchEndpoint?.query;
+        const runText = (r.correctedQuery?.runs || []).map((x: any) => x.text || "").join("").trim();
+        const candidate = (epQuery || runText || "").trim();
+        if (candidate) correctedQuery = candidate;
+      }
+      if (!correctedQuery && o.didYouMeanRenderer) {
+        const r = o.didYouMeanRenderer;
+        const epQuery = r.didYouMeanEndpoint?.searchEndpoint?.query;
+        const runText = (r.didYouMean?.runs || []).map((x: any) => x.text || "").join("").trim();
+        const candidate = (epQuery || runText || "").trim();
+        if (candidate) correctedQuery = candidate;
+      }
+      if (!topCardSong && o.musicCardShelfRenderer) {
+        const c = o.musicCardShelfRenderer;
+        const title = (c.title?.runs || []).map((x: any) => x.text || "").join("").trim();
+        const subtitle = (c.subtitle?.runs || []).map((x: any) => x.text || "").join("").trim();
+        const vid =
+          c.title?.runs?.[0]?.navigationEndpoint?.watchEndpoint?.videoId ||
+          c.onTap?.watchEndpoint?.videoId ||
+          c.buttons?.[0]?.buttonRenderer?.command?.watchEndpoint?.videoId;
+        if (vid && title && (queryIsJunk || !JUNK_SEARCH_REGEX.test(title))) {
+          const parts = subtitle
+            .split("•")
+            .map((p: string) => p.trim())
+            .filter(Boolean)
+            .filter((p: string) => !/^(song|lagu|video|single|ep)$/i.test(p));
+          const artist = (parts[0] || "").replace(/\s*-\s*topic/i, "").trim();
+          let durStr = "";
+          let playCount = 0;
+          for (const part of parts.slice(1)) {
+            if (/^\d{1,2}[:.]\d{2}(?:[:.]\d{2})?$/.test(part)) {
+              durStr = part;
+            } else if (/plays|views|pemutaran|ditonton|jt|rb|\d/i.test(part)) {
+              const pc = parsePlayCount(part);
+              if (pc > playCount) playCount = pc;
+            }
+          }
+          const durSec = parseDurationSec(durStr);
+          if (artist && durSec >= 40 && durSec <= 900) {
+            const thumbs = c.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails || [];
+            const rawThumb = thumbs[thumbs.length - 1]?.url || "";
+            topCardSong = {
+              trackId: `ytm-${vid}`,
+              trackName: title,
+              artistName: artist,
+              album: "Single",
+              collectionId: undefined,
+              artworkUrl100: upscaleYtmThumb(rawThumb) || `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
+              duration: durSec,
+              youtubeId: vid,
+              playCount,
+              ytmRank: 0,
+              source: "ytm-official"
+            };
+          }
+        }
+      }
+      for (const k of Object.keys(o)) walk(o[k]);
+    };
+    walk(data);
+    return { correctedQuery, topCardSong };
+  } catch {
+    return { correctedQuery: null, topCardSong: null };
+  }
+}
+
+// Extract a clean 1-line lyric snippet matching the user's query (Spotify / YouTube Music style)
+function extractMatchedLyricSnippet(rawLyrics: string | undefined, queryClean: string): string | undefined {
+  if (!rawLyrics || !queryClean || queryClean.length < 4) return undefined;
+  const qTokens = queryClean.split(" ").filter((t) => t.length >= 2);
+  if (qTokens.length === 0) return undefined;
+
+  const lines = rawLyrics
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^\[\d{1,2}:\d{2}(?:\.\d{1,3})?\]\s*/g, "").trim())
+    .filter((line) => line.length >= 6);
+
+  let bestLine = "";
+  let bestHits = 0;
+  for (const line of lines) {
+    const normLine = normalizeText(line);
+    if (!normLine) continue;
+    if (normLine.includes(queryClean)) {
+      return line.length > 84 ? `${line.slice(0, 81).trim()}...` : line;
+    }
+    let hits = 0;
+    for (const tok of qTokens) {
+      if (hasWholeWord(normLine, tok)) hits++;
+    }
+    if (hits > bestHits && hits >= Math.min(2, qTokens.length)) {
+      bestHits = hits;
+      bestLine = line;
+    }
+  }
+  if (bestLine && bestHits >= Math.ceil(qTokens.length * 0.6)) {
+    return bestLine.length > 84 ? `${bestLine.slice(0, 81).trim()}...` : bestLine;
+  }
+  return undefined;
+}
+
 // High-speed InnerTube YouTube Web lookup for guaranteed coverage of underground, regional, and viral songs
 async function searchInnerTubeMusic(query: string): Promise<any[]> {
   try {
@@ -490,6 +627,7 @@ async function fetchTrendingSearchSuggestions(query: string): Promise<string[]> 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const q = searchParams.get("q") || "";
+  const exactOnly = searchParams.get("exact") === "1";
 
   if (!q.trim()) {
     return NextResponse.json({
@@ -533,7 +671,7 @@ export async function GET(request: Request) {
   }
 
   // Only apply fuzzy typo correction for queries >= 4 chars with tight edit distance
-  if (!detectedArtistName && queryClean.length >= 4) {
+  if (!exactOnly && !detectedArtistName && queryClean.length >= 4) {
     for (const artist of KNOWN_ARTISTS) {
       const aClean = normalizeText(artist);
       if (aClean.length < 4) continue;
@@ -555,7 +693,7 @@ export async function GET(request: Request) {
   }
 
   // Known Song Title typo correction ONLY for genuine typos (length >= 5, tight ratio)
-  if (!detectedArtistName && !correctedQuery && queryClean.length >= 5) {
+  if (!exactOnly && !detectedArtistName && !correctedQuery && queryClean.length >= 5) {
     for (const song of KNOWN_TOP_SONGS) {
       const tClean = normalizeText(song.title);
       if (tClean === queryClean) break;
@@ -579,7 +717,7 @@ export async function GET(request: Request) {
 
     const primaryQuery = queryRaw;
     const secondaryQuery =
-      correctedQuery && normalizeText(correctedQuery) !== queryClean
+      !exactOnly && correctedQuery && normalizeText(correctedQuery) !== queryClean
         ? correctedQuery
         : (() => {
             const p = normalizePhonetic(queryClean);
@@ -589,6 +727,7 @@ export async function GET(request: Request) {
     // 3. Multi-Entity Parallel Search: ALWAYS query user's actual primaryQuery across YTM + iTunes + Deezer + InnerTube + LRCLIB!
     const [
       ytmSongs,
+      ytmOverview,
       songRes,
       artistRes,
       albumRes,
@@ -601,6 +740,8 @@ export async function GET(request: Request) {
     ] = await Promise.all([
       // Official YouTube Music Song Search (accurate viral/regional/acronym ranking + real play counts!)
       searchYouTubeMusicSongs(primaryQuery),
+      // Unfiltered YTM Overview (Google neural spell-check + official Top Result card)
+      searchYouTubeMusicOverview(primaryQuery),
       // Songs (Worldwide iTunes with exact user query)
       fetchJsonTimeout(`https://itunes.apple.com/search?term=${encodeURIComponent(primaryQuery)}&entity=song&limit=25`, { next: { revalidate: 3600 } }, 2800)
         .then((d) => d || { results: [] }),
@@ -635,19 +776,41 @@ export async function GET(request: Request) {
       ).then((d) => (Array.isArray(d) ? d : []))
     ]);
 
-    // If typo correction differs from primaryQuery AND primary results are thin, also pull Deezer tracks for secondaryQuery
+    // Adopt Google/YouTube Music neural spell-check if our local lexicon didn't catch the typo
+    if (
+      !exactOnly &&
+      ytmOverview?.correctedQuery &&
+      normalizeText(ytmOverview.correctedQuery) !== queryClean
+    ) {
+      correctedQuery = ytmOverview.correctedQuery;
+    }
+
+    // If typo correction differs from primaryQuery AND primary results are thin, pull Deezer tracks + artists for correctedQuery
     let secondaryDeezerTracks: any[] = [];
     if (
+      !exactOnly &&
       correctedQuery &&
       normalizeText(correctedQuery) !== queryClean &&
-      (deezerTrackRes.data || []).length < 5
+      ((deezerTrackRes.data || []).length < 5 || (deezerArtistRes.data || []).length === 0)
     ) {
-      const extraDz = await fetchJsonTimeout(
-        `https://api.deezer.com/search/track?q=${encodeURIComponent(correctedQuery)}&limit=15`,
-        { next: { revalidate: 3600 } },
-        2000
-      );
+      const [extraDz, extraDzArtists] = await Promise.all([
+        fetchJsonTimeout(
+          `https://api.deezer.com/search/track?q=${encodeURIComponent(correctedQuery)}&limit=15`,
+          { next: { revalidate: 3600 } },
+          1800
+        ),
+        (deezerArtistRes.data || []).length === 0
+          ? fetchJsonTimeout(
+              `https://api.deezer.com/search/artist?q=${encodeURIComponent(correctedQuery)}&limit=4`,
+              { next: { revalidate: 86400 } },
+              1800
+            )
+          : Promise.resolve(null)
+      ]);
       secondaryDeezerTracks = extraDz?.data || [];
+      if (extraDzArtists?.data?.length && Array.isArray(deezerArtistRes.data)) {
+        deezerArtistRes.data.push(...extraDzArtists.data);
+      }
     }
 
     // Build Deezer artist HD photo lookup
@@ -827,10 +990,12 @@ export async function GET(request: Request) {
           "https://images.unsplash.com/photo-1514525253161-7a46d19cd819?q=80&w=600&auto=format&fit=crop",
         duration: Math.round(r.duration || 210),
         hasVerifiedLyrics: true,
+        matchedLyric: extractMatchedLyricSnippet(r.plainLyrics || r.syncedLyrics, queryClean),
         source: "lrclib-lyrics"
       }));
 
     const rawSongs = [
+      ...(ytmOverview?.topCardSong ? [ytmOverview.topCardSong] : []),
       ...(ytmSongs || []),
       ...deezerSongs,
       ...(indoSongRes.results || []),
@@ -894,6 +1059,7 @@ export async function GET(request: Request) {
           playCount: t.playCount || 0,
           ytmRank: typeof t.ytmRank === "number" ? t.ytmRank : -1,
           hasVerifiedLyrics: Boolean(t.hasVerifiedLyrics),
+          matchedLyric: t.matchedLyric || undefined,
           source: t.source || "itunes"
         };
         seenMap.set(dedupeKey, entry);
@@ -912,6 +1078,9 @@ export async function GET(request: Request) {
         }
         if (t.hasVerifiedLyrics) {
           existing.hasVerifiedLyrics = true;
+        }
+        if (!existing.matchedLyric && t.matchedLyric) {
+          existing.matchedLyric = t.matchedLyric;
         }
         if (!existing.collectionId && t.collectionId) {
           existing.collectionId = t.collectionId;
@@ -945,8 +1114,13 @@ export async function GET(request: Request) {
     }
 
     // 8. Tiered Spotify/YTM-Grade Relevance Scoring (Official mega-hits & exact subtitle matches ALWAYS beat zero-fame reuploads!)
-    const qNorm = queryClean;
-    const qPhon = normalizePhonetic(queryClean);
+    // Use spell-corrected tokens alongside raw tokens so typos like "berndya satu blan" still score at full relevance!
+    const effectiveNorm =
+      !exactOnly && correctedQuery && normalizeText(correctedQuery) !== queryClean
+        ? normalizeText(correctedQuery)
+        : queryClean;
+    const qNorm = effectiveNorm;
+    const qPhon = normalizePhonetic(effectiveNorm);
     const qTokens = qNorm.split(" ").filter(Boolean);
     const qPhonTokens = (qPhon || qNorm).split(" ").filter(Boolean);
 
@@ -968,6 +1142,18 @@ export async function GET(request: Request) {
         (qPhon.length >= 4 && tPhon.includes(qPhon))
       );
     });
+
+    const fuzzyWordInText = (text: string, tok: string): boolean => {
+      if (!text || tok.length < 4) return false;
+      const maxDist = tok.length >= 7 ? 2 : 1;
+      const words = text.split(" ");
+      for (const w of words) {
+        if (Math.abs(w.length - tok.length) > maxDist) continue;
+        if (w.length < 4) continue;
+        if (levenshteinDistance(w, tok) <= maxDist) return true;
+      }
+      return false;
+    };
 
     const computeRelevance = (item: any): number => {
       const rawTitle = (item.trackName || "").trim();
@@ -996,17 +1182,19 @@ export async function GET(request: Request) {
         score -= 4200;
       }
 
-      // Word-boundary token matching (prevents "dan" matching "berdansalah")
+      // Word-boundary + per-token typo-tolerant matching (prevents "dan" matching "berdansalah", allows "stau" -> "satu")
       const tokenMatchesTitle = (tok: string, pTok: string) =>
         hasWholeWord(tBase, tok) ||
         hasWholeWord(tClean, tok) ||
         hasWholeWord(tPhon, pTok) ||
-        (tok.length >= 3 && (hasWordPrefix(tBase, tok) || hasWordPrefix(tPhon, pTok)));
+        (tok.length >= 3 && (hasWordPrefix(tBase, tok) || hasWordPrefix(tPhon, pTok))) ||
+        fuzzyWordInText(tBase, tok);
 
       const tokenMatchesArtist = (tok: string, pTok: string) =>
         hasWholeWord(aClean, tok) ||
         hasWholeWord(aPhon, pTok) ||
-        (tok.length >= 3 && (hasWordPrefix(aClean, tok) || hasWordPrefix(aPhon, pTok)));
+        (tok.length >= 3 && (hasWordPrefix(aClean, tok) || hasWordPrefix(aPhon, pTok))) ||
+        fuzzyWordInText(aClean, tok);
 
       let titleHits = 0;
       let artistHits = 0;
@@ -1065,6 +1253,9 @@ export async function GET(request: Request) {
         score += 9500;
       } else if (aClean.startsWith(qNorm) || (qPhon && aPhon.startsWith(qPhon))) {
         score += 7500;
+      } else if (item.matchedLyric && qTokens.length >= 2) {
+        // Spotify / YouTube Music style lyric-snippet match boost when searching by song lyrics!
+        score += 12500 + titleHits * 600 + artistHits * 500;
       } else {
         score += titleHits * 1400 + artistHits * 900;
         if (allTokensMatched) score += 4500;
@@ -1078,6 +1269,7 @@ export async function GET(request: Request) {
         exactTitle ||
         exactSubtitle ||
         exactArtistTitle ||
+        Boolean(item.matchedLyric) ||
         combinedHits >= minRequiredTokens ||
         tBase.includes(qNorm) ||
         aClean.includes(qNorm) ||
