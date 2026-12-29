@@ -544,25 +544,40 @@ async function searchInnerTubeMusic(query: string): Promise<any[]> {
 
         if (id && title) {
           if (!queryIsJunk && JUNK_SEARCH_REGEX.test(title)) return;
-          const cleanOwner = artist.replace(/\s*-\s*topic/i, "").trim().toLowerCase();
-          const dashSplit = title.match(/^(.+?)\s+[-–—|]\s+(.+)$/);
-          if (dashSplit) {
-            const left = dashSplit[1].trim();
-            const right = dashSplit[2].trim();
-            // If right side matches channel owner (e.g. "Song Title - ArtistName"), keep right as artist
-            if (cleanOwner && right.toLowerCase().includes(cleanOwner) && !left.toLowerCase().includes(cleanOwner)) {
-              artist = right;
-              title = left;
-            } else {
-              artist = left;
-              title = right;
-            }
-          }
-          title = title
+          const rawYtTitle = title;
+          const isReuploadVideo = /\b(lirik\s+lagu|lyric\s+video|lyrics|karaoke|cover|orchestra|symphony|nyala|digiland|live\s+at)\b|\s\|\s/i.test(
+            rawYtTitle
+          );
+
+          // Strip trailing pipe metadata (e.g. "Satu Bulan - Bernadya | Lirik Lagu") BEFORE splitting on '-'
+          let cleanedTitle = rawYtTitle
+            .replace(/\s*\|\s*(?:lirik(?:\s+lagu)?|lyrics?|official(?:\s+(?:music|lyric)?\s*video|\s+audio)?|mv|visualizer|full\s+album|nyala|hd|4k).*$/i, "")
             .replace(/\s*[\(\[](official|audio|music video|video|lyric|lyrics|mv|visualizer|lirik|official audio|official video|official lyric video)[^\)\]]*[\)\]]/gi, "")
             .replace(/#\S+/g, "")
             .trim();
-          artist = artist.replace(/\s*-\s*topic/i, "").trim();
+
+          const cleanOwner = artist.replace(/\s*-\s*topic/i, "").trim().toLowerCase();
+          const dashSplit = cleanedTitle.match(/^(.+?)\s+[-–—]\s+(.+)$/);
+          if (dashSplit) {
+            const left = dashSplit[1].trim();
+            const right = dashSplit[2].trim();
+            const rightIsKnownArtist = KNOWN_ARTISTS.includes(normalizeText(right));
+            const leftIsKnownArtist = KNOWN_ARTISTS.includes(normalizeText(left));
+            // If right side matches channel owner or known artist (e.g. "Satu Bulan - Bernadya"), keep right as artist
+            if (
+              (rightIsKnownArtist && !leftIsKnownArtist) ||
+              (cleanOwner && right.toLowerCase().includes(cleanOwner) && !left.toLowerCase().includes(cleanOwner))
+            ) {
+              artist = right;
+              cleanedTitle = left;
+            } else {
+              artist = left;
+              cleanedTitle = right;
+            }
+          }
+
+          title = cleanedTitle.replace(/\s*\|\s*.*$/, "").trim() || cleanedTitle;
+          artist = artist.replace(/\s*-\s*topic/i, "").replace(/\s*\|\s*.*$/, "").trim();
 
           // Duration parse (skip livestreams or >15m mixes)
           const durSec = parseDurationSec(durStr);
@@ -578,6 +593,7 @@ async function searchInnerTubeMusic(query: string): Promise<any[]> {
             duration: durSec,
             youtubeId: id,
             playCount: parsePlayCount(viewsStr),
+            isReuploadVideo,
             source: "youtube-innertube"
           });
         }
@@ -586,7 +602,7 @@ async function searchInnerTubeMusic(query: string): Promise<any[]> {
     };
     walk(data);
     return items.slice(0, 10);
-  } catch (e) {
+  } catch {
     return [];
   }
 }
@@ -1060,6 +1076,7 @@ export async function GET(request: Request) {
           ytmRank: typeof t.ytmRank === "number" ? t.ytmRank : -1,
           hasVerifiedLyrics: Boolean(t.hasVerifiedLyrics),
           matchedLyric: t.matchedLyric || undefined,
+          isReuploadVideo: Boolean(t.isReuploadVideo),
           source: t.source || "itunes"
         };
         seenMap.set(dedupeKey, entry);
@@ -1293,9 +1310,15 @@ export async function GET(request: Request) {
           score += Math.round(Math.max(0, logPlays - 2) * 1400);
         }
 
-        // YouTube Music neural search top-result trust (handles acronyms, slang, typos & viral originals!)
+        // YouTube Music neural search top-result trust (handles lyrics, acronyms, slang, typos & viral originals!)
+        // When a user searches by a lyric line (e.g. "ku menangis membayangkan"), YTM's neural #1 official mega-hit
+        // (e.g. Rossa 89M plays) MUST beat random cover reuploads that stuffed the lyric into their YouTube video title!
         if (item.ytmRank === 0 && (hasStrongMatch || playCount >= 50_000)) {
-          score += 6500;
+          if (!hasStrongMatch && qTokens.length >= 2 && playCount >= 500_000 && item.source === "ytm-official") {
+            score += 19500;
+          } else {
+            score += 7500;
+          }
         } else if (item.ytmRank === 1 && (hasStrongMatch || playCount >= 50_000)) {
           score += 3200;
         } else if (item.ytmRank === 2 && (hasStrongMatch || playCount >= 50_000)) {
@@ -1308,9 +1331,16 @@ export async function GET(request: Request) {
           score += Math.min(2600, Math.round(realDeezerRank / 350));
         }
         if (item.source === "ytm-official") {
-          score += 950;
+          score += 1200;
         } else if (item.source === "deezer" || item.source === "itunes" || item.source === "itunes-top") {
-          score += 600;
+          score += 650;
+        } else if (item.source === "youtube-innertube") {
+          // Demote unofficial YouTube lyric/cover/concert reuploads when clean studio catalog entries exist
+          if (!queryWantsVariant && item.isReuploadVideo) {
+            score -= 8500;
+          } else if (hasOfficialPopularHit && playCount < 2_000_000) {
+            score -= 5500;
+          }
         }
         if (item.hasVerifiedLyrics) {
           score += 250;
@@ -1453,6 +1483,25 @@ export async function GET(request: Request) {
         type: "song",
         ...finalSongs[0]
       };
+    }
+
+    // If a typo-corrected song query produced top songs but raw artist search returned empty,
+    // derive the primary artist from the top official song so the Artists shelf stays rich.
+    if (artists.length === 0 && finalSongs.length > 0) {
+      const topPrimaryArtist = (finalSongs[0].artistName || "").split(/,|&|feat\.|ft\./i)[0]?.trim();
+      const normTopArtist = normalizeText(topPrimaryArtist || "");
+      if (topPrimaryArtist && normTopArtist && !seenArtists.has(normTopArtist)) {
+        seenArtists.add(normTopArtist);
+        artists.push({
+          id: `artist-derived-${normTopArtist.replace(/\s+/g, "-")}`,
+          name: topPrimaryArtist,
+          genre: "Artis Populer",
+          avatar:
+            VERIFIED_ARTIST_AVATARS[normTopArtist] ||
+            finalSongs[0].artworkUrl100 ||
+            `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(topPrimaryArtist)}&backgroundColor=1f1f1f&textColor=ffffff`
+        });
+      }
     }
 
     // Build clean music-focused suggestions

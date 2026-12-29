@@ -3585,9 +3585,11 @@ export default function BrnsicMusicPage() {
   }
 
   function getTargetYouTubeQuality(): string {
-    const effective = resolveEffectiveAudioQuality(audioQualityRef.current);
-    if (effective === "low") return "tiny";
-    if (effective === "high") return "hd720";
+    const pref = audioQualityRef.current;
+    const effective = resolveEffectiveAudioQuality(pref);
+    if (pref === "low" || effective === "low") return "tiny";
+    if (pref === "high") return isVideoHiddenRef.current ? "medium" : "hd720";
+    // For "auto" and "normal": keep hidden video at low-bandwidth "small" (YouTube DASH still streams full audio cleanly without 720p video stutter)
     return isVideoHiddenRef.current ? "small" : "medium";
   }
 
@@ -8146,7 +8148,7 @@ export default function BrnsicMusicPage() {
         <div
           className={`flex items-center gap-3.5 flex-1 transition-[max-width] duration-300 ${
             !isInsideNativeApk && isDynamicIslandEnabled && islandPosition === "center"
-              ? "max-w-[360px] lg:max-w-[390px] xl:max-w-[430px] 2xl:max-w-[520px]"
+              ? "max-w-[720px] xl:max-w-[430px] 2xl:max-w-[520px]"
               : "max-w-[720px]"
           }`}
         >

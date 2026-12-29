@@ -256,6 +256,12 @@ public class DynamicIslandOverlay {
     public void applyPositionConfig() {
         if (layoutParams == null || containerView == null || !isAdded) return;
         try {
+            DisplayProfile fresh = computeDisplayProfile();
+            if (fresh.realWidthPx != lastBuiltScreenW || fresh.realHeightPx != lastBuiltScreenH) {
+                reattachWithCurrentMode();
+                return;
+            }
+            currentProfile = fresh;
             applyPositionConfigInternal();
             WindowManager wm = activeWindowManager != null ? activeWindowManager : windowManager;
             wm.updateViewLayout(containerView, layoutParams);
@@ -503,6 +509,7 @@ public class DynamicIslandOverlay {
         float ydpi = resMetrics != null && resMetrics.ydpi > 100f ? resMetrics.ydpi : (resMetrics != null ? resMetrics.densityDpi : 400f);
 
         try {
+            DisplayCutout cutout = null;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && windowManager != null) {
                 WindowMetrics wm = windowManager.getCurrentWindowMetrics();
                 Rect bounds = wm.getBounds();
@@ -511,40 +518,48 @@ public class DynamicIslandOverlay {
                     realH = bounds.height();
                 }
                 WindowInsets insets = wm.getWindowInsets();
-                DisplayCutout cutout = insets != null ? insets.getDisplayCutout() : null;
-                if (cutout != null) {
-                    List<Rect> rects = cutout.getBoundingRects();
-                    if (rects != null) {
-                        for (Rect r : rects) {
-                            if (r == null || r.width() <= 0 || r.height() <= 0) continue;
-                            // Inspect only top-edge camera punch-hole/notch near horizontal center
-                            if (r.top <= dpToPx(24) && r.width() < realW * 0.45f) {
-                                int screenCenter = realW / 2;
-                                int cutoutCenter = (r.left + r.right) / 2;
-                                int deltaFromCenter = cutoutCenter - screenCenter;
-                                if (Math.abs(deltaFromCenter) <= realW * 0.14f) {
-                                    p.cutoutWidthPx = r.width();
-                                    p.cutoutHeightPx = r.height();
-                                    p.cutoutTopPx = r.top;
-                                    // Tiny hardware tolerance alignment so lens sits centered inside pill
-                                    int maxNudge = dpToPx(8);
-                                    p.cutoutCenterOffsetPx = clampInt(deltaFromCenter, -maxNudge, maxNudge);
-                                    break;
-                                }
+                cutout = insets != null ? insets.getDisplayCutout() : null;
+            }
+            if (windowManager != null) {
+                Display d = windowManager.getDefaultDisplay();
+                if (d != null) {
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                        d.getRealMetrics(realMetrics);
+                        if (realMetrics.widthPixels > 0 && realMetrics.heightPixels > 0) {
+                            realW = realMetrics.widthPixels;
+                            realH = realMetrics.heightPixels;
+                        }
+                        if (realMetrics.xdpi > 100f) xdpi = realMetrics.xdpi;
+                        if (realMetrics.ydpi > 100f) ydpi = realMetrics.ydpi;
+                    }
+                    // On MIUI/HyperOS/ColorOS/OneUI, Service WindowMetrics insets can return null cutout;
+                    // Display.getCutout() (API 29+) reliably exposes physical camera punch-hole coordinates!
+                    if (cutout == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        cutout = d.getCutout();
+                    }
+                }
+            }
+            if (cutout != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                List<Rect> rects = cutout.getBoundingRects();
+                if (rects != null) {
+                    for (Rect r : rects) {
+                        if (r == null || r.width() <= 0 || r.height() <= 0) continue;
+                        // Inspect only top-edge camera punch-hole/notch near horizontal center
+                        if (r.top <= dpToPx(24) && r.width() < realW * 0.45f) {
+                            int screenCenter = realW / 2;
+                            int cutoutCenter = (r.left + r.right) / 2;
+                            int deltaFromCenter = cutoutCenter - screenCenter;
+                            if (Math.abs(deltaFromCenter) <= realW * 0.14f) {
+                                p.cutoutWidthPx = r.width();
+                                p.cutoutHeightPx = r.height();
+                                p.cutoutTopPx = r.top;
+                                // Tiny hardware tolerance alignment so lens sits centered inside pill
+                                int maxNudge = dpToPx(8);
+                                p.cutoutCenterOffsetPx = clampInt(deltaFromCenter, -maxNudge, maxNudge);
+                                break;
                             }
                         }
                     }
-                }
-            } else if (windowManager != null) {
-                Display d = windowManager.getDefaultDisplay();
-                if (d != null) {
-                    d.getRealMetrics(realMetrics);
-                    if (realMetrics.widthPixels > 0 && realMetrics.heightPixels > 0) {
-                        realW = realMetrics.widthPixels;
-                        realH = realMetrics.heightPixels;
-                    }
-                    if (realMetrics.xdpi > 100f) xdpi = realMetrics.xdpi;
-                    if (realMetrics.ydpi > 100f) ydpi = realMetrics.ydpi;
                 }
             }
         } catch (Exception ignored) {}
@@ -575,7 +590,7 @@ public class DynamicIslandOverlay {
         if (p.cutoutHeightPx > 0) {
             int verticalWrap = Math.max(dpToPx(5), Math.round(p.cutoutHeightPx * 0.24f));
             p.pillHeightPx = clampInt(p.cutoutHeightPx + verticalWrap, minPillH, maxPillH);
-            p.pillTopYPx = Math.max(dpToPx(2), p.cutoutTopPx - (p.pillHeightPx - p.cutoutHeightPx) / 2);
+            p.pillTopYPx = Math.max(dpToPx(2), p.cutoutTopPx - Math.max(0, (p.pillHeightPx - p.cutoutHeightPx) / 2));
         } else {
             int targetFromStatus = Math.round(p.statusBarHeightPx * 0.78f * p.ratioScale);
             p.pillHeightPx = clampInt(targetFromStatus, minPillH, maxPillH);

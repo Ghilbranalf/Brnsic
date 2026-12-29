@@ -12,18 +12,18 @@ export async function GET() {
       const stats = fs.statSync(apkPath);
       apkSize = `${(stats.size / 1000000).toFixed(1)} MB`;
     }
-  } catch (e) {}
+  } catch {}
 
   return NextResponse.json({
-    version: "4.1.0",
-    versionCode: 28,
-    minVersionCode: 28,
-    releaseDate: "2026-12-27",
-    title: "Pembaruan Wajib Brnsic v4.1.0",
-    notes: "Pembaruan v4.1.0: Pencarian super cerdas ala YouTube Music & Spotify (autocomplete real-time, koreksi ejaan neural, riwayat pencarian, cocok lirik & pencarian suara), pengaturan Kualitas Audio (Otomatis/Hemat/Normal/Tinggi), Web Dynamic Island khusus Desktop, dan Pill Dynamic Island Android simetris adaptif sesuai rasio & ukuran inci HP.",
+    version: "4.1.1",
+    versionCode: 29,
+    minVersionCode: 29,
+    releaseDate: "2026-12-29",
+    title: "Pembaruan Brnsic v4.1.1",
+    notes: "Perbaikan hasil audit v4.1.1: Pencarian lirik & autocomplete lebih presisi (lagu resmi selalu di atas cover/reupload), kualitas audio Otomatis lebih hemat kuota & anti-buffering saat video disembunyikan, dan deteksi lubang kamera Display.getCutout() di semua ROM Android (MIUI/HyperOS/OneUI/ColorOS) agar Dynamic Island makin presisi.",
     apkUrl: "/Brnsic.apk",
     apkSize,
     forceUpdate: true,
-    buildId: "20261227-search-quality-island-v410"
+    buildId: "20261229-audit-polish-v411"
   });
 }
