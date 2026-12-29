@@ -85,6 +85,9 @@ public class DynamicIslandOverlay {
     private String currentArtist = "Memutar di latar belakang";
     private long currentPositionMs = 0;
     private long currentDurationMs = 210000;
+    private int currentWaveColor = Color.parseColor("#E5E7EB");
+    private Bitmap lastColorExtractedCover = null;
+    private String lastMorphedTitle = null;
 
     private static class DisplayProfile {
         int realWidthPx;
@@ -307,12 +310,21 @@ public class DynamicIslandOverlay {
     }
 
     public void update(Bitmap cover, String title, String artist, boolean playing, long positionMs, long durationMs) {
-        if (title != null && !title.equals(this.currentTitle)) {
+        boolean trackChanged = title != null && !title.trim().isEmpty() && !title.equals(this.currentTitle);
+        if (trackChanged) {
             // Auto restore when new song plays so user always gets the pill
             this.isDismissed = false;
             if (expandedLike != null) {
                 expandedLike.setColorFilter(Color.parseColor("#CCCCCC"));
             }
+        }
+
+        if (cover != null && cover != lastColorExtractedCover) {
+            lastColorExtractedCover = cover;
+            currentWaveColor = extractVibrantWaveColor(cover);
+        } else if (cover == null && trackChanged) {
+            lastColorExtractedCover = null;
+            currentWaveColor = Color.parseColor("#E5E7EB");
         }
 
         this.currentCover = cover;
@@ -324,11 +336,115 @@ public class DynamicIslandOverlay {
 
         applyDataToViews();
 
+        if (trackChanged && isAdded && !isExpanded && collapsedPill != null && !title.equals(lastMorphedTitle)) {
+            lastMorphedTitle = title;
+            animateCollapsedTrackChange();
+        }
+
         if (isPlaying && isExpanded) {
             progressHandler.removeCallbacks(progressUpdater);
             progressHandler.postDelayed(progressUpdater, 1000);
         } else {
             progressHandler.removeCallbacks(progressUpdater);
+        }
+    }
+
+    private int extractVibrantWaveColor(Bitmap cover) {
+        final int fallbackColor = Color.parseColor("#E5E7EB");
+        if (cover == null || cover.isRecycled()) return fallbackColor;
+        int w = cover.getWidth();
+        int h = cover.getHeight();
+        if (w <= 0 || h <= 0) return fallbackColor;
+
+        float[] bucketWeight = new float[12];
+        float[] bucketBestScore = new float[12];
+        int[] bucketBestColor = new int[12];
+        float[] hsv = new float[3];
+
+        try {
+            final int grid = 8;
+            for (int iy = 0; iy < grid; iy++) {
+                int y = Math.min(h - 1, Math.max(0, (int) (((iy + 0.5f) / grid) * h)));
+                for (int ix = 0; ix < grid; ix++) {
+                    int x = Math.min(w - 1, Math.max(0, (int) (((ix + 0.5f) / grid) * w)));
+                    int pixel = cover.getPixel(x, y);
+                    if (Color.alpha(pixel) < 128) continue;
+
+                    Color.colorToHSV(pixel, hsv);
+                    float sat = hsv[1];
+                    float val = hsv[2];
+                    if (sat >= 0.18f && val >= 0.22f) {
+                        float score = sat * (0.45f + 0.55f * val);
+                        int bin = ((int) (hsv[0] / 30f)) % 12;
+                        if (bin < 0) bin += 12;
+                        bucketWeight[bin] += score;
+                        if (score > bucketBestScore[bin]) {
+                            bucketBestScore[bin] = score;
+                            bucketBestColor[bin] = pixel;
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            return fallbackColor;
+        }
+
+        int bestBin = -1;
+        float maxWeight = 0f;
+        for (int i = 0; i < 12; i++) {
+            if (bucketWeight[i] > maxWeight) {
+                maxWeight = bucketWeight[i];
+                bestBin = i;
+            }
+        }
+
+        if (bestBin < 0 || bucketBestScore[bestBin] <= 0f) {
+            return fallbackColor;
+        }
+
+        Color.colorToHSV(bucketBestColor[bestBin], hsv);
+        hsv[1] = Math.max(0.55f, Math.min(0.92f, hsv[1] * 1.15f));
+        hsv[2] = Math.max(0.92f, hsv[2]);
+        return Color.HSVToColor(hsv);
+    }
+
+    private void animateCollapsedTrackChange() {
+        if (collapsedPill == null || collapsedPill.getVisibility() != View.VISIBLE) return;
+        if (collapsedPill.getAlpha() < 0.9f) return;
+
+        DisplayProfile p = currentProfile != null ? currentProfile : computeDisplayProfile();
+        float cx = collapsedPill.getWidth() > 0 ? collapsedPill.getWidth() / 2f : p.pillWidthPx / 2f;
+        float cy = collapsedPill.getHeight() > 0 ? collapsedPill.getHeight() / 2f : p.pillHeightPx / 2f;
+        collapsedPill.setPivotX(cx);
+        collapsedPill.setPivotY(cy);
+        collapsedPill.animate().cancel();
+        collapsedPill.animate()
+                .scaleX(1.07f)
+                .scaleY(1.04f)
+                .setDuration(140)
+                .setInterpolator(new DecelerateInterpolator(1.5f))
+                .withEndAction(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (collapsedPill == null) return;
+                        collapsedPill.animate()
+                                .scaleX(1f)
+                                .scaleY(1f)
+                                .setDuration(240)
+                                .setInterpolator(new OvershootInterpolator(0.9f))
+                                .start();
+                    }
+                })
+                .start();
+
+        if (collapsedCover != null) {
+            collapsedCover.animate().cancel();
+            collapsedCover.setAlpha(0.35f);
+            collapsedCover.animate()
+                    .alpha(1f)
+                    .setDuration(220)
+                    .setInterpolator(new DecelerateInterpolator())
+                    .start();
         }
     }
 
@@ -363,6 +479,8 @@ public class DynamicIslandOverlay {
             collapsedPill.animate().cancel();
             collapsedPill.setVisibility(expanded ? View.GONE : View.VISIBLE);
             if (!expanded) {
+                DisplayProfile p = currentProfile != null ? currentProfile : computeDisplayProfile();
+                collapsedPill.setPivotX(p.pillWidthPx / 2f);
                 collapsedPill.setPivotY(0f);
                 collapsedPill.setAlpha(0.4f);
                 collapsedPill.setScaleX(1.16f);
@@ -420,6 +538,7 @@ public class DynamicIslandOverlay {
             collapsedCover.setImageBitmap(currentCover);
         }
         if (collapsedWave != null) {
+            collapsedWave.setWaveColor(currentWaveColor);
             collapsedWave.setPlaying(isPlaying);
         }
 
@@ -438,6 +557,7 @@ public class DynamicIslandOverlay {
             expandedPlayPause.setImageResource(isPlaying ? R.drawable.ic_pause : R.drawable.ic_play);
         }
         if (expandedWave != null) {
+            expandedWave.setWaveColor(currentWaveColor);
             expandedWave.setPlaying(isPlaying);
         }
 
@@ -589,21 +709,23 @@ public class DynamicIslandOverlay {
         p.statusBarHeightPx = getStatusBarHeightPx();
 
         // 1. Pill Height: proportionally wraps the physical camera cutout or centers neatly in status bar
-        int minPillH = Math.round(dpToPx(28) * p.inchScale);
-        int maxPillH = Math.round(dpToPx(37) * p.inchScale);
+        int minPillH = Math.round(dpToPx(31) * p.inchScale);
+        int maxPillH = Math.round(dpToPx(38) * p.inchScale);
         if (p.cutoutHeightPx > 0) {
             int verticalWrap = Math.max(dpToPx(5), Math.round(p.cutoutHeightPx * 0.24f));
             p.pillHeightPx = clampInt(p.cutoutHeightPx + verticalWrap, minPillH, maxPillH);
             p.pillTopYPx = Math.max(dpToPx(2), p.cutoutTopPx - Math.max(0, (p.pillHeightPx - p.cutoutHeightPx) / 2));
         } else {
-            int targetFromStatus = Math.round(p.statusBarHeightPx * 0.78f * p.ratioScale);
+            int targetFromStatus = Math.round(p.statusBarHeightPx * 0.80f * p.ratioScale);
             p.pillHeightPx = clampInt(targetFromStatus, minPillH, maxPillH);
             p.pillTopYPx = Math.max(dpToPx(4), (p.statusBarHeightPx - p.pillHeightPx) / 2);
         }
 
-        // 2. Optical Left-Right Symmetry: Left Cover Slot == Right Waveform Slot (same width & padding!)
-        p.pillPadHorizPx = Math.max(dpToPx(7), Math.round(p.pillHeightPx * 0.25f));
-        p.pillSideSlotPx = Math.max(dpToPx(18), Math.round(p.pillHeightPx * 0.64f));
+        // 2. Optical Left-Right Symmetry & Concentric Geometry:
+        //    Left Cover Slot == Right Waveform Slot, with horizontal padding concentric to vertical padding!
+        p.pillSideSlotPx = Math.max(dpToPx(19), Math.round(p.pillHeightPx * 0.62f));
+        int padVert = Math.max(dpToPx(4), (p.pillHeightPx - p.pillSideSlotPx) / 2);
+        p.pillPadHorizPx = padVert + dpToPx(1);
 
         // 3. Pill Width: adapts smoothly to phone physical width (inches), aspect ratio & camera cutout width
         //    so it never crowds left clock / right battery icons on narrow phones OR looks stubby on 6.8" screens.
@@ -646,13 +768,13 @@ public class DynamicIslandOverlay {
         pill.setLayoutParams(pillParams);
 
         int padHoriz = profile.pillPadHorizPx;
-        int padVert = Math.max(dpToPx(3), (pillHeight - profile.pillSideSlotPx) / 2);
+        int padVert = Math.max(dpToPx(4), (pillHeight - profile.pillSideSlotPx) / 2);
         pill.setPadding(padHoriz, padVert, padHoriz, padVert);
 
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(Color.BLACK);
         bg.setCornerRadius(pillHeight / 2f);
-        bg.setStroke(dpToPx(1), Color.parseColor("#30FFFFFF"));
+        bg.setStroke(1, Color.parseColor("#14FFFFFF"));
         pill.setBackground(bg);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
@@ -672,7 +794,7 @@ public class DynamicIslandOverlay {
         collapsedCover.setScaleType(ImageView.ScaleType.CENTER_CROP);
         GradientDrawable coverBg = new GradientDrawable();
         coverBg.setColor(Color.parseColor("#1a1a1a"));
-        coverBg.setCornerRadius(Math.max(dpToPx(5), sideSlot * 0.30f));
+        coverBg.setCornerRadius(Math.max(dpToPx(6), sideSlot * 0.34f));
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             collapsedCover.setClipToOutline(true);
         }
@@ -697,7 +819,7 @@ public class DynamicIslandOverlay {
         rightSlot.setClickable(false);
         rightSlot.setFocusable(false);
 
-        collapsedWave = new WaveformView(context, Color.parseColor("#F59E0B"), 5);
+        collapsedWave = new WaveformView(context, currentWaveColor, 5);
         int waveHeight = Math.max(dpToPx(12), Math.round(sideSlot * 0.72f));
         FrameLayout.LayoutParams waveParams = new FrameLayout.LayoutParams(sideSlot, waveHeight, Gravity.CENTER);
         collapsedWave.setLayoutParams(waveParams);
@@ -853,7 +975,7 @@ public class DynamicIslandOverlay {
         bg.setColor(Color.BLACK);
         final int cardRadius = Math.round(dpToPx(36) * s);
         bg.setCornerRadius(cardRadius);
-        bg.setStroke(Math.max(1, dpToPx(1)), Color.parseColor("#26FFFFFF"));
+        bg.setStroke(1, Color.parseColor("#1CFFFFFF"));
         card.setBackground(bg);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
@@ -933,7 +1055,7 @@ public class DynamicIslandOverlay {
         topRow.addView(infoCol);
 
         // Crisp Live 5-Bar Waveform Visualizer
-        expandedWave = new WaveformView(context, Color.parseColor("#F59E0B"), 5);
+        expandedWave = new WaveformView(context, currentWaveColor, 5);
         LinearLayout.LayoutParams waveParams = new LinearLayout.LayoutParams(dpToPx(26), dpToPx(18));
         expandedWave.setLayoutParams(waveParams);
         topRow.addView(expandedWave);
@@ -1285,6 +1407,13 @@ public class DynamicIslandOverlay {
             for (int i = 0; i < this.barCount; i++) {
                 currentHeights[i] = 0.2f;
                 targetHeights[i] = 0.2f;
+            }
+        }
+
+        public void setWaveColor(int color) {
+            if (paint.getColor() != color) {
+                paint.setColor(color);
+                invalidate();
             }
         }
 

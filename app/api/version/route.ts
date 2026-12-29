@@ -15,15 +15,15 @@ export async function GET() {
   } catch {}
 
   return NextResponse.json({
-    version: "4.1.2",
-    versionCode: 30,
-    minVersionCode: 30,
+    version: "4.1.3",
+    versionCode: 31,
+    minVersionCode: 31,
     releaseDate: "2026-12-29",
-    title: "Pembaruan Brnsic v4.1.2",
-    notes: "Pembaruan v4.1.2: Tampilan Dynamic Island saat dipencet diperbarui total — bebas tertindih kamera punch-hole, timeline ramping inline ala iOS (4dp), header judul lega, 5 tombol kontrol vektor simetris dengan animasi tekan, dan morph keluar dari kapsul atas lebih halus.",
+    title: "Pembaruan Brnsic v4.1.3",
+    notes: "Pembaruan v4.1.3: Dynamic Island makin mirip iPhone asli — warna waveform kini otomatis mengikuti warna dominan cover album (putih elegan untuk cover monokrom), kapsul hitam pekat matte dengan padding konsentris simetris 1:1 dan border hairline halus, serta animasi morph napas lembut setiap ganti lagu.",
     apkUrl: "/Brnsic.apk",
     apkSize,
     forceUpdate: true,
-    buildId: "20261229-expanded-island-v412"
+    buildId: "20261229-iphone-island-v413"
   });
 }
