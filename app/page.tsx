@@ -7,7 +7,7 @@ import { audioTracks, getPackagedAudio, getYoutubeBeatTrack, searchPackagedAudio
 import { hlsQueueUrl, locateAudioTrack, planAudioQueue } from "@/lib/hls/queue";
 import type { SafeUser } from "@/lib/auth";
 import PhotoUploadButton from "@/components/PhotoUploadButton";
-import WebDynamicIsland, { type WebDynamicIslandHandle } from "@/components/WebDynamicIsland";
+import WebDynamicIsland from "@/components/WebDynamicIsland";
 import {
   buildUserTasteVector,
   buildTasteVectorFromHistory,
@@ -1684,8 +1684,9 @@ export default function BrnsicMusicPage() {
   const [dragOverQueueIndex, setDragOverQueueIndex] = useState<number | null>(null);
   const [queueTab, setQueueTab] = useState<"queue" | "history">("queue");
 
-  // 11. Android Native APK Detection (strictly hides download button only inside native APK)
+  // 11. Android Native APK & Windows Desktop App Detection
   const [isInsideNativeApk, setIsInsideNativeApk] = useState<boolean>(false);
+  const [isInsideDesktopApp, setIsInsideDesktopApp] = useState<boolean>(false);
   const [isAppInstalled, setIsAppInstalled] = useState<boolean>(false);
   const [isInstallModalOpen, setIsInstallModalOpen] = useState<boolean>(false);
   const [installProgress, setInstallProgress] = useState<number>(0);
@@ -1694,9 +1695,6 @@ export default function BrnsicMusicPage() {
   const [showPermissionBanner, setShowPermissionBanner] = useState<boolean>(false);
   const [isDynamicIslandEnabled, setIsDynamicIslandEnabled] = useState<boolean>(true);
   const [islandPosition, setIslandPosition] = useState<"center" | "left" | "right">("center");
-  const [isDesktopFloatEnabled, setIsDesktopFloatEnabled] = useState<boolean>(true);
-  const [isDesktopFloatActive, setIsDesktopFloatActive] = useState<boolean>(false);
-  const webIslandRef = useRef<WebDynamicIslandHandle | null>(null);
   const [isVideoHidden, setIsVideoHidden] = useState<boolean>(true);
   const [audioQuality, setAudioQuality] = useState<"auto" | "low" | "normal" | "high">("auto");
 
@@ -2447,6 +2445,8 @@ export default function BrnsicMusicPage() {
         (window as any).Capacitor?.getPlatform?.() === "android";
 
       setIsInsideNativeApk(Boolean(isNative));
+      const isDesktop = Boolean((window as any).BrnsicDesktop?.isDesktop);
+      setIsInsideDesktopApp(isDesktop);
       if (isNative) {
         try {
           const isGranted = (window as any).BrnsicNative?.isPermissionGranted?.();
@@ -2740,9 +2740,6 @@ export default function BrnsicMusicPage() {
 
       const islandPos = localStorage.getItem("brnsic_island_pos");
       if (islandPos === "left" || islandPos === "right") setIslandPosition(islandPos);
-
-      const desktopPipEnabled = localStorage.getItem("brnsic_desktop_pip_enabled");
-      if (desktopPipEnabled !== null) setIsDesktopFloatEnabled(desktopPipEnabled === "true");
 
       const savedHideVideo = localStorage.getItem("brnsic_hide_video");
       const shouldHideVideo = savedHideVideo !== "false";
@@ -3548,53 +3545,25 @@ export default function BrnsicMusicPage() {
 
   const handleToggleDynamicIsland = (enabled: boolean) => {
     setIsDynamicIslandEnabled(enabled);
-    if (!enabled) {
-      webIslandRef.current?.closeDesktopFloat();
-    }
     try {
       localStorage.setItem("brnsic_island_enabled", enabled ? "true" : "false");
       if ((window as any).BrnsicNative?.setDynamicIslandEnabled) {
         (window as any).BrnsicNative.setDynamicIslandEnabled(enabled);
       }
-    } catch (e) {}
-    showToast(enabled ? "Dynamic Island diaktifkan" : "Dynamic Island dinonaktifkan (Solusi jika HP sudah ada capsule bawaan)");
-  };
-
-  const handleToggleDesktopFloatAuto = (enabled: boolean) => {
-    setIsDesktopFloatEnabled(enabled);
-    try {
-      localStorage.setItem("brnsic_desktop_pip_enabled", enabled ? "true" : "false");
-    } catch (e) {}
-    if (!enabled) {
-      webIslandRef.current?.closeDesktopFloat();
-      showToast("Dynamic Island otomatis di Desktop dinonaktifkan");
-    } else {
-      if (!isInsideNativeApk && isPlayingRef.current) {
-        void webIslandRef.current?.openDesktopFloat({ auto: false });
+      if ((window as any).BrnsicDesktop?.setDynamicIslandEnabled) {
+        (window as any).BrnsicDesktop.setDynamicIslandEnabled(enabled);
       }
-      showToast("Dynamic Island akan otomatis muncul melayang di Desktop saat lagu diputar");
-    }
-  };
-
-  const handleManualToggleDesktopFloat = async () => {
-    if (!webIslandRef.current) return;
-    if (webIslandRef.current.isDesktopFloatOpen()) {
-      webIslandRef.current.closeDesktopFloat();
-      showToast("Dynamic Island Desktop ditutup");
-      return;
-    }
-    const opened = await webIslandRef.current.openDesktopFloat({ auto: false });
-    if (opened) {
-      showToast("Dynamic Island aktif melayang di Desktop (Always on Top)");
-    } else {
-      showToast("Browser ini belum mendukung jendela melayang Desktop. Gunakan Chrome atau Edge di laptop.");
-    }
+    } catch (e) {}
+    showToast(enabled ? "Dynamic Island diaktifkan" : "Dynamic Island dinonaktifkan");
   };
 
   const handleRestoreDynamicIsland = () => {
     try {
       if ((window as any).BrnsicNative?.restoreDynamicIsland) {
         (window as any).BrnsicNative.restoreDynamicIsland();
+      }
+      if ((window as any).BrnsicDesktop?.restoreDynamicIsland) {
+        (window as any).BrnsicDesktop.restoreDynamicIsland();
       }
     } catch (e) {}
     showToast("Dynamic Island ditampilkan kembali di layar utama");
@@ -3606,6 +3575,9 @@ export default function BrnsicMusicPage() {
       localStorage.setItem("brnsic_island_pos", pos);
       if ((window as any).BrnsicNative?.setDynamicIslandPosition) {
         (window as any).BrnsicNative.setDynamicIslandPosition(pos, 0);
+      }
+      if ((window as any).BrnsicDesktop?.setDynamicIslandPosition) {
+        (window as any).BrnsicDesktop.setDynamicIslandPosition(pos);
       }
     } catch (e) {}
     showToast(`Posisi Dynamic Island: ${pos === "center" ? "Tengah" : pos === "left" ? "Kiri Atas" : "Kanan Atas"}`);
@@ -4356,12 +4328,19 @@ export default function BrnsicMusicPage() {
         (typeof navigator !== "undefined" && navigator.userAgent.includes("BrnsicNative")) ||
         (window as any).Capacitor?.getPlatform?.() === "android";
 
-      if (isNative && typeof window !== "undefined" && (window as any).BrnsicNative?.openExternalAuth) {
+      const externalAuthOpener =
+        typeof window !== "undefined"
+          ? ((isNative && (window as any).BrnsicNative?.openExternalAuth) ||
+              ((isInsideDesktopApp || Boolean((window as any).BrnsicDesktop?.isDesktop)) &&
+                (window as any).BrnsicDesktop?.openExternalAuth))
+          : null;
+
+      if (externalAuthOpener) {
         const bridgeOrigin =
           window.location.origin && !window.location.origin.includes("localhost") && window.location.origin.startsWith("http")
             ? window.location.origin
             : "https://brnsic.vercel.app";
-        (window as any).BrnsicNative.openExternalAuth(`${bridgeOrigin}/api/auth/bridge`);
+        externalAuthOpener(`${bridgeOrigin}/api/auth/bridge`);
         setIsAuthSubmitting(false);
         return;
       }
@@ -6119,6 +6098,72 @@ export default function BrnsicMusicPage() {
     }
   }, [isPlaying, currentTrack.title, currentTrack.duration]);
 
+  // 8b. Native Windows Desktop App (Electron) Frameless Dynamic Island Bridge
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const desktop = (window as any).BrnsicDesktop;
+    if (!desktop?.isDesktop) return;
+
+    const pushState = () => {
+      const track = currentTrackRef.current;
+      const coverUrl = track?.cover?.startsWith("http")
+        ? track.cover
+        : track?.cover
+        ? `${window.location.origin}${track.cover}`
+        : `${window.location.origin}/icon-512.png`;
+      desktop.updateState({
+        id: track?.id || "",
+        title: track?.title || "",
+        artist: track?.artist || "",
+        cover: coverUrl,
+        isPlaying,
+        isLoading: isLoadingSong,
+        isLiked: likedSongIds.includes(track?.id || ""),
+        currentTime: playbackClock.read(),
+        duration: Math.max(1, getActiveDuration() || track?.duration || 210)
+      });
+    };
+
+    pushState();
+    const timer = window.setInterval(() => {
+      if (isPlayingRef.current) pushState();
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [currentTrack, isPlaying, isLoadingSong, likedSongIds, playbackClock]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const desktop = (window as any).BrnsicDesktop;
+    if (!desktop?.isDesktop || typeof desktop.onAction !== "function") return;
+
+    const unsubscribe = desktop.onAction((action: string, payload: any) => {
+      if (action === "togglePlay") {
+        if (isPlayingRef.current) pauseCurrentPlayback();
+        else resumeCurrentPlayback();
+      } else if (action === "prev") {
+        playPrevSong();
+      } else if (action === "next") {
+        playNextSongRef.current(true);
+      } else if (action === "toggleLike") {
+        const id = currentTrackRef.current?.id;
+        if (id) toggleLike(id);
+      } else if (action === "seek") {
+        const sec = Number(payload);
+        if (Number.isFinite(sec)) handleSeekSecondsRef.current(sec);
+      } else if (action === "changePosition") {
+        if (payload === "left" || payload === "center" || payload === "right") {
+          setIslandPosition(payload);
+          try {
+            localStorage.setItem("brnsic_island_pos", payload);
+          } catch {}
+        }
+      }
+    });
+    return () => {
+      if (typeof unsubscribe === "function") unsubscribe();
+    };
+  }, []);
+
   // Universal Player: Plays ANY song with Stale Race-Condition Guard, Smooth Fade & Taste Intelligence
   const playAnySong = async (
     rawSong: any,
@@ -6159,10 +6204,6 @@ export default function BrnsicMusicPage() {
       setHasUserStartedPlayback(true);
       // CRITICAL FOR iOS SAFARI / iPHONE PWA: Unlock <audio> synchronously BEFORE any async fetch('/api/youtube')!
       if (!packaged) unlockAudioInGesture();
-      // Auto-launch Desktop Always-on-Top Dynamic Island synchronously inside the user's click gesture
-      if (!isInsideNativeApk && isDynamicIslandEnabled && isDesktopFloatEnabled) {
-        void webIslandRef.current?.openDesktopFloat({ auto: true });
-      }
     }
 
     // Smoothly silence previous track on manual switch; on background auto-next avoid pausing before async lookup so mobile OS retains audio focus
@@ -7522,14 +7563,8 @@ export default function BrnsicMusicPage() {
   }
 
   const togglePlay = () => {
-    if (isPlayingRef.current || isLoadingSong) {
-      pauseCurrentPlayback();
-    } else {
-      resumeCurrentPlayback();
-      if (!isInsideNativeApk && isDynamicIslandEnabled && isDesktopFloatEnabled) {
-        void webIslandRef.current?.openDesktopFloat({ auto: true });
-      }
-    }
+    if (isPlayingRef.current || isLoadingSong) pauseCurrentPlayback();
+    else resumeCurrentPlayback();
   };
 
   const getActiveDuration = () => {
@@ -8163,14 +8198,17 @@ export default function BrnsicMusicPage() {
       ) : (
         <>
       {/* ====================================================================
-          0. ADAPTIVE WEB DYNAMIC ISLAND (DESKTOP IN-TAB + ALWAYS-ON-TOP PIP)
+          0. ADAPTIVE WEB DYNAMIC ISLAND (DESKTOP WEB BROWSER ONLY)
           ==================================================================== */}
       {!isInsideNativeApk &&
+        !isInsideDesktopApp &&
         isDynamicIslandEnabled &&
         currentUser &&
+        !isZoomed &&
+        !isAuthModalOpen &&
+        !isMobilePlayerOpen &&
         Boolean(currentTrack?.title) && (
           <WebDynamicIsland
-            ref={webIslandRef}
             track={currentTrack}
             isPlaying={isPlaying}
             isLoading={isLoadingSong}
@@ -8179,10 +8217,6 @@ export default function BrnsicMusicPage() {
             playbackClock={playbackClock}
             duration={getActiveDuration()}
             fallbackIcon={BRNSIC_APP_ICON_B64}
-            hideInTab={isZoomed || isAuthModalOpen || isMobilePlayerOpen}
-            desktopFloatAutoEnabled={isDesktopFloatEnabled}
-            onToggleDesktopFloatAuto={handleToggleDesktopFloatAuto}
-            onDesktopFloatStateChange={setIsDesktopFloatActive}
             onTogglePlay={togglePlay}
             onPrev={playPrevSong}
             onNext={() => playNextSong(true)}
@@ -8199,7 +8233,7 @@ export default function BrnsicMusicPage() {
       <header className="hidden md:flex h-14 items-center justify-between px-3 flex-shrink-0 z-40 bg-black">
         <div
           className={`flex items-center gap-3.5 flex-1 transition-[max-width] duration-300 ${
-            !isInsideNativeApk && isDynamicIslandEnabled && islandPosition === "center"
+            !isInsideNativeApk && !isInsideDesktopApp && isDynamicIslandEnabled && islandPosition === "center"
               ? "max-w-[720px] xl:max-w-[430px] 2xl:max-w-[520px]"
               : "max-w-[720px]"
           }`}
@@ -13482,17 +13516,21 @@ export default function BrnsicMusicPage() {
                 <span className="text-white/40 text-[11px] font-semibold">{dislikedTracks.length} lagu &rsaquo;</span>
               </button>
 
-              {/* Dynamic Island Settings Card - Android APK (always) & Web Desktop Only (>= 1024px) */}
+              {/* Dynamic Island Settings Card - Android APK, Windows Desktop App, & Web Desktop (>= 1024px) */}
               <div
                 className={`bg-white/5 border border-white/10 rounded-2xl p-3.5 flex-col gap-2.5 ${
-                  isInsideNativeApk ? "flex" : "hidden lg:flex"
+                  isInsideNativeApk || isInsideDesktopApp ? "flex" : "hidden lg:flex"
                 }`}
               >
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <span className="w-2.5 h-2.5 rounded-full bg-[#1ed760] animate-pulse"></span>
                     <span className="text-xs font-bold text-white">
-                      {isInsideNativeApk ? "Dynamic Island (Layar Utama)" : "Dynamic Island (Desktop & Laptop)"}
+                      {isInsideNativeApk
+                        ? "Dynamic Island (Layar Utama)"
+                        : isInsideDesktopApp
+                        ? "Dynamic Island (Desktop Windows)"
+                        : "Dynamic Island (Desktop & Laptop)"}
                     </span>
                   </div>
                   <button
@@ -13512,59 +13550,38 @@ export default function BrnsicMusicPage() {
                 <p className="text-[11px] text-[#b3b3b3] leading-relaxed">
                   {isInsideNativeApk
                     ? "Kapsul mengambang simetris yang menyesuaikan ukuran inci & rasio layar HP kamu. Matikan jika HP sudah memiliki kapsul bawaan."
-                    : "Kapsul kontrol musik adaptif khusus desktop & laptop — otomatis muncul melayang di layar Desktop (di atas aplikasi lain) saat lagu dinyalakan."}
+                    : isInsideDesktopApp
+                    ? "Kapsul hitam pekat tanpa bingkai yang melayang langsung di tengah atas layar Windows saat lagu diputar."
+                    : "Kapsul kontrol musik di halaman web. Untuk Dynamic Island 100% kapsul tanpa bingkai yang melayang di atas semua aplikasi Windows seperti di HP, pasang Brnsic Desktop."}
                 </p>
 
                 {isDynamicIslandEnabled && (
                   <div className="flex flex-col gap-2.5 pt-2 border-t border-white/10">
-                    {!isInsideNativeApk && (
-                      <div className="flex flex-col gap-2 pb-2 border-b border-white/10">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex flex-col">
-                            <span className="text-[11px] font-bold text-white">
-                              Otomatis Muncul di Desktop
-                            </span>
-                            <span className="text-[10px] text-[#9e9e9e]">
-                              Melayang di atas aplikasi &amp; tab lain saat lagu nyala
-                            </span>
-                          </div>
-                          <button
-                            onClick={() => handleToggleDesktopFloatAuto(!isDesktopFloatEnabled)}
-                            className={`w-10 h-5 rounded-full p-0.5 transition-colors duration-200 ease-in-out cursor-pointer flex-shrink-0 ${
-                              isDesktopFloatEnabled ? "bg-[#1ed760]" : "bg-white/20"
-                            }`}
-                          >
-                            <div
-                              className={`w-4 h-4 rounded-full transition-transform duration-200 ease-in-out ${
-                                isDesktopFloatEnabled ? "translate-x-5 bg-black" : "translate-x-0 bg-white"
-                              }`}
-                            />
-                          </button>
-                        </div>
-
-                        <button
-                          onClick={handleManualToggleDesktopFloat}
-                          className={`w-full py-2 px-3 rounded-xl text-[11px] font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
-                            isDesktopFloatActive
-                              ? "bg-[#1ed760] text-black hover:bg-[#1fdf64]"
-                              : "bg-white/10 text-white hover:bg-white/20"
-                          }`}
+                    {!isInsideNativeApk && !isInsideDesktopApp && (
+                      <div className="flex flex-col gap-1.5 pb-2 border-b border-white/10">
+                        <a
+                          href="/api/download/desktop"
+                          className="w-full py-2 px-3 rounded-xl text-[11px] font-bold bg-[#1ed760] hover:bg-[#1fdf64] text-black transition flex items-center justify-center gap-1.5 cursor-pointer"
                         >
-                          <span
-                            className={`w-2 h-2 rounded-full ${
-                              isDesktopFloatActive ? "bg-black animate-pulse" : "bg-[#1ed760]"
-                            }`}
-                          />
-                          {isDesktopFloatActive
-                            ? "Sedang Aktif di Desktop (Klik untuk Tutup)"
-                            : "Munculkan di Desktop Sekarang"}
-                        </button>
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                            <polyline points="7 10 12 15 17 10" />
+                            <line x1="12" y1="15" x2="12" y2="3" />
+                          </svg>
+                          Unduh Brnsic Desktop Windows (.exe)
+                        </a>
+                        <a
+                          href="/api/download/desktop?type=portable"
+                          className="w-full py-1.5 px-3 rounded-xl text-[10.5px] font-semibold bg-white/8 hover:bg-white/15 text-white/85 transition text-center cursor-pointer"
+                        >
+                          Atau Unduh Versi Portable (.exe tanpa install)
+                        </a>
                       </div>
                     )}
 
                     <div className="flex items-center justify-between">
                       <span className="text-[11px] font-semibold text-white/70">Posisi Kapsul:</span>
-                      {isInsideNativeApk && (
+                      {(isInsideNativeApk || isInsideDesktopApp) && (
                         <button
                           onClick={handleRestoreDynamicIsland}
                           className="text-[10px] font-bold text-[#1ed760] hover:underline cursor-pointer"

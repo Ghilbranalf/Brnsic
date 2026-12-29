@@ -37,3 +37,7 @@ yarn-error.log*
 next-env.d.ts
 
 .vercel
+
+# desktop electron build
+/desktop/node_modules
+/desktop/dist

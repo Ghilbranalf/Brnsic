@@ -1,0 +1,78 @@
+name: Build Brnsic Windows Desktop
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/build-desktop.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows Desktop (.exe)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install Desktop Dependencies
+        working-directory: ./desktop
+        run: npm install
+
+      - name: Build Windows Installer & Portable EXE
+        working-directory: ./desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+        run: npm run build:win
+
+      - name: Verify Built Executables
+        shell: pwsh
+        run: |
+          Get-ChildItem desktop/dist
+          if (-not (Test-Path "desktop/dist/Brnsic-Desktop-Setup.exe")) { throw "Missing Brnsic-Desktop-Setup.exe" }
+          if (-not (Test-Path "desktop/dist/Brnsic-Desktop-Portable.exe")) { throw "Missing Brnsic-Desktop-Portable.exe" }
+
+      - name: Upload Windows Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Brnsic-Windows-Desktop
+          path: |
+            desktop/dist/Brnsic-Desktop-Setup.exe
+            desktop/dist/Brnsic-Desktop-Portable.exe
+          retention-days: 30
+
+      - name: Publish to GitHub Release (latest-desktop)
+        uses: softprops/action-gh-release@v2
+        if: github.ref == 'refs/heads/main'
+        with:
+          tag_name: latest-desktop
+          name: "Brnsic Desktop for Windows (Frameless Dynamic Island)"
+          make_latest: false
+          body: |
+            ### Brnsic Music Desktop untuk Windows (10 / 11)
+            Aplikasi resmi Brnsic Windows dengan **Dynamic Island 100% kapsul hitam pekat tanpa bingkai** tepat di tengah atas layar desktop — persis seperti di HP!
+
+            **Pilihan Unduhan:**
+            - **Brnsic-Desktop-Setup.exe** — Installer resmi (membuat shortcut Desktop & Start Menu + auto-login `brnsic://`).
+            - **Brnsic-Desktop-Portable.exe** — Langsung klik & jalan tanpa install.
+
+            **Fitur Utama:**
+            - Dynamic Island 100% transparan tanpa bingkai/bar browser di tengah atas layar, tetap melayang di atas semua aplikasi Windows.
+            - Warna waveform otomatis mengikuti cover album, animasi morph halus saat ganti lagu, timeline seekbar 4px, dan kontrol lengkap (Like/Prev/Play/Next).
+            - Area di sekitar kapsul tembus klik (*click-through*) sehingga tidak menghalangi tab/aplikasi lain.
+            - Minimize ke System Tray agar musik & Dynamic Island tetap menyala di latar belakang.
+          files: |
+            desktop/dist/Brnsic-Desktop-Setup.exe
+            desktop/dist/Brnsic-Desktop-Portable.exe
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

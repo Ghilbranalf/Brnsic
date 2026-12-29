@@ -1,0 +1,69 @@
+{
+  "name": "brnsic-desktop",
+  "version": "1.0.0",
+  "description": "Brnsic Music Desktop for Windows with Native Frameless Dynamic Island",
+  "main": "main.js",
+  "author": "Brnsic",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "build:win": "electron-builder --win --x64 --publish never"
+  },
+  "devDependencies": {
+    "electron": "^33.3.1",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.brnsic.desktop",
+    "productName": "Brnsic",
+    "copyright": "Copyright © 2026 Brnsic",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload-main.js",
+      "preload-island.js",
+      "island.html",
+      "assets/**/*"
+    ],
+    "protocols": [
+      {
+        "name": "Brnsic Protocol",
+        "schemes": [
+          "brnsic"
+        ]
+      }
+    ],
+    "win": {
+      "icon": "assets/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Brnsic",
+      "artifactName": "Brnsic-Desktop-Setup.exe"
+    },
+    "portable": {
+      "artifactName": "Brnsic-Desktop-Portable.exe"
+    }
+  }
+}
