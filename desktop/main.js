@@ -115,25 +115,35 @@ function positionIslandWindow() {
   if (!islandWindow || islandWindow.isDestroyed()) return;
   const bounds = computeIslandBounds();
   try {
-    islandWindow.setBounds(bounds, false);
+    // Use setPosition (not setBounds) so transparent non-resizable windows never shrink on Windows 125%/150% DPI scaling
+    islandWindow.setPosition(bounds.x, bounds.y, false);
     islandWindow.webContents.send("island:position", settings.position);
+  } catch {}
+}
+
+function ensureIslandOnTop() {
+  if (!islandWindow || islandWindow.isDestroyed()) return;
+  if (!settings.enabled) return;
+  const hasTrack = Boolean(latestState.title && latestState.title.trim().length > 0);
+  if (!hasTrack) return;
+  positionIslandWindow();
+  try {
+    if (!islandWindow.isVisible()) {
+      // showInactive NEVER steals focus from games, Word, Chrome, or VS Code!
+      islandWindow.showInactive();
+    }
+    islandWindow.setAlwaysOnTop(true, "screen-saver");
+    islandWindow.moveTop();
   } catch {}
 }
 
 function syncIslandVisibility() {
   if (!islandWindow || islandWindow.isDestroyed()) return;
   const hasTrack = Boolean(latestState.title && latestState.title.trim().length > 0);
-  const shouldShow = settings.enabled && hasTrack && (latestState.isPlaying || latestState.isLoading || latestState.currentTime > 0);
+  const shouldShow = settings.enabled && hasTrack;
 
   if (shouldShow) {
-    positionIslandWindow();
-    if (!islandWindow.isVisible()) {
-      // showInactive NEVER steals focus from games, Word, Chrome, or VS Code!
-      islandWindow.showInactive();
-    }
-    try {
-      islandWindow.setAlwaysOnTop(true, "screen-saver");
-    } catch {}
+    ensureIslandOnTop();
   } else if (islandWindow.isVisible() && !settings.enabled) {
     islandWindow.hide();
   }
@@ -265,6 +275,7 @@ function createIslandWindow() {
     y: bounds.y,
     width: bounds.width,
     height: bounds.height,
+    type: process.platform === "win32" ? "toolbar" : undefined,
     frame: false,
     transparent: true,
     backgroundColor: "#00000000",
@@ -300,6 +311,7 @@ function createIslandWindow() {
     if (!islandWindow || islandWindow.isDestroyed()) return;
     islandWindow.webContents.send("island:position", settings.position);
     islandWindow.webContents.send("island:state", latestState);
+    syncIslandVisibility();
   });
 
   islandWindow.on("closed", () => {
@@ -343,15 +355,16 @@ function createMainWindow() {
   pendingDeepLinkUrl = null;
   mainWindow.loadURL(startUrl);
 
-  // Closing the main window minimizes to System Tray so music + Dynamic Island keep running seamlessly!
+  // Keep frameless Dynamic Island floating smoothly on Desktop whenever main window minimizes or hides to tray
+  mainWindow.on("minimize", () => {
+    setTimeout(() => ensureIslandOnTop(), 120);
+  });
+
   mainWindow.on("close", (event) => {
     if (!isQuitting) {
       event.preventDefault();
       mainWindow.hide();
-      if (settings.enabled && latestState.title && islandWindow && !islandWindow.isDestroyed()) {
-        positionIslandWindow();
-        islandWindow.showInactive();
-      }
+      setTimeout(() => ensureIslandOnTop(), 120);
     }
   });
 
