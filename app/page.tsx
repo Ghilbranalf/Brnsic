@@ -7,7 +7,7 @@ import { audioTracks, getPackagedAudio, getYoutubeBeatTrack, searchPackagedAudio
 import { hlsQueueUrl, locateAudioTrack, planAudioQueue } from "@/lib/hls/queue";
 import type { SafeUser } from "@/lib/auth";
 import PhotoUploadButton from "@/components/PhotoUploadButton";
-import WebDynamicIsland, { type WebDynamicIslandHandle } from "@/components/WebDynamicIsland";
+import WebDynamicIsland from "@/components/WebDynamicIsland";
 import {
   buildUserTasteVector,
   buildTasteVectorFromHistory,
@@ -1695,9 +1695,6 @@ export default function BrnsicMusicPage() {
   const [showPermissionBanner, setShowPermissionBanner] = useState<boolean>(false);
   const [isDynamicIslandEnabled, setIsDynamicIslandEnabled] = useState<boolean>(true);
   const [islandPosition, setIslandPosition] = useState<"center" | "left" | "right">("center");
-  const [webPipAutoEnabled, setWebPipAutoEnabled] = useState<boolean>(false);
-  const [isWebPipActive, setIsWebPipActive] = useState<boolean>(false);
-  const webIslandRef = useRef<WebDynamicIslandHandle | null>(null);
   const [isVideoHidden, setIsVideoHidden] = useState<boolean>(true);
   const [audioQuality, setAudioQuality] = useState<"auto" | "low" | "normal" | "high">("auto");
 
@@ -2744,8 +2741,8 @@ export default function BrnsicMusicPage() {
       const islandPos = localStorage.getItem("brnsic_island_pos");
       if (islandPos === "left" || islandPos === "right") setIslandPosition(islandPos);
 
-      const savedWebPipAuto = localStorage.getItem("brnsic_web_pip_auto");
-      if (savedWebPipAuto === "true") setWebPipAutoEnabled(true);
+      localStorage.removeItem("brnsic_desktop_pip_enabled");
+      localStorage.removeItem("brnsic_web_pip_auto");
 
       const savedHideVideo = localStorage.getItem("brnsic_hide_video");
       const shouldHideVideo = savedHideVideo !== "false";
@@ -3551,9 +3548,6 @@ export default function BrnsicMusicPage() {
 
   const handleToggleDynamicIsland = (enabled: boolean) => {
     setIsDynamicIslandEnabled(enabled);
-    if (!enabled) {
-      webIslandRef.current?.closeDesktopFloat();
-    }
     try {
       localStorage.setItem("brnsic_island_enabled", enabled ? "true" : "false");
       if ((window as any).BrnsicNative?.setDynamicIslandEnabled) {
@@ -3564,37 +3558,6 @@ export default function BrnsicMusicPage() {
       }
     } catch (e) {}
     showToast(enabled ? "Dynamic Island diaktifkan" : "Dynamic Island dinonaktifkan");
-  };
-
-  const handleToggleWebPipAuto = (enabled: boolean) => {
-    setWebPipAutoEnabled(enabled);
-    try {
-      localStorage.setItem("brnsic_web_pip_auto", enabled ? "true" : "false");
-    } catch (e) {}
-    if (!enabled) {
-      webIslandRef.current?.closeDesktopFloat();
-      showToast("Mode otomatis Web PiP dinonaktifkan");
-    } else {
-      if (!isInsideNativeApk && !isInsideDesktopApp && isPlayingRef.current) {
-        void webIslandRef.current?.openDesktopFloat({ auto: false });
-      }
-      showToast("Mode Web PiP akan otomatis muncul saat lagu diputar di browser");
-    }
-  };
-
-  const handleManualToggleWebPip = async () => {
-    if (!webIslandRef.current) return;
-    if (webIslandRef.current.isDesktopFloatOpen()) {
-      webIslandRef.current.closeDesktopFloat();
-      showToast("Jendela Web PiP ditutup");
-      return;
-    }
-    const opened = await webIslandRef.current.openDesktopFloat({ auto: false });
-    if (opened) {
-      showToast("Dynamic Island Web PiP aktif di Desktop");
-    } else {
-      showToast("Browser ini belum mendukung Web PiP. Gunakan Chrome/Edge atau pasang App Windows (.exe).");
-    }
   };
 
   const handleRestoreDynamicIsland = () => {
@@ -6244,9 +6207,6 @@ export default function BrnsicMusicPage() {
       setHasUserStartedPlayback(true);
       // CRITICAL FOR iOS SAFARI / iPHONE PWA: Unlock <audio> synchronously BEFORE any async fetch('/api/youtube')!
       if (!packaged) unlockAudioInGesture();
-      if (!isInsideNativeApk && !isInsideDesktopApp && isDynamicIslandEnabled && webPipAutoEnabled) {
-        void webIslandRef.current?.openDesktopFloat({ auto: true });
-      }
     }
 
     // Smoothly silence previous track on manual switch; on background auto-next avoid pausing before async lookup so mobile OS retains audio focus
@@ -7606,14 +7566,8 @@ export default function BrnsicMusicPage() {
   }
 
   const togglePlay = () => {
-    if (isPlayingRef.current || isLoadingSong) {
-      pauseCurrentPlayback();
-    } else {
-      resumeCurrentPlayback();
-      if (!isInsideNativeApk && !isInsideDesktopApp && isDynamicIslandEnabled && webPipAutoEnabled) {
-        void webIslandRef.current?.openDesktopFloat({ auto: true });
-      }
-    }
+    if (isPlayingRef.current || isLoadingSong) pauseCurrentPlayback();
+    else resumeCurrentPlayback();
   };
 
   const getActiveDuration = () => {
@@ -8253,9 +8207,11 @@ export default function BrnsicMusicPage() {
         !isInsideDesktopApp &&
         isDynamicIslandEnabled &&
         currentUser &&
+        !isZoomed &&
+        !isAuthModalOpen &&
+        !isMobilePlayerOpen &&
         Boolean(currentTrack?.title) && (
           <WebDynamicIsland
-            ref={webIslandRef}
             track={currentTrack}
             isPlaying={isPlaying}
             isLoading={isLoadingSong}
@@ -8264,9 +8220,6 @@ export default function BrnsicMusicPage() {
             playbackClock={playbackClock}
             duration={getActiveDuration()}
             fallbackIcon={BRNSIC_APP_ICON_B64}
-            hideInTab={isZoomed || isAuthModalOpen || isMobilePlayerOpen}
-            webPipAutoEnabled={webPipAutoEnabled}
-            onWebPipStateChange={setIsWebPipActive}
             onTogglePlay={togglePlay}
             onPrev={playPrevSong}
             onNext={() => playNextSong(true)}
@@ -13626,50 +13579,6 @@ export default function BrnsicMusicPage() {
                         >
                           Atau Unduh Versi Portable (.exe tanpa install)
                         </a>
-
-                        {/* Optional Browser-Only Floating PiP (No Install Needed) */}
-                        <div className="pt-2 mt-0.5 border-t border-white/10 flex flex-col gap-2">
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex flex-col">
-                              <span className="text-[11px] font-bold text-white">
-                                Otomatis Melayang (Mode Web PiP)
-                              </span>
-                              <span className="text-[10px] text-[#9e9e9e]">
-                                Muncul keluar browser tanpa install aplikasi
-                              </span>
-                            </div>
-                            <button
-                              onClick={() => handleToggleWebPipAuto(!webPipAutoEnabled)}
-                              className={`w-10 h-5 rounded-full p-0.5 transition-colors duration-200 ease-in-out cursor-pointer flex-shrink-0 ${
-                                webPipAutoEnabled ? "bg-[#1ed760]" : "bg-white/20"
-                              }`}
-                            >
-                              <div
-                                className={`w-4 h-4 rounded-full transition-transform duration-200 ease-in-out ${
-                                  webPipAutoEnabled ? "translate-x-5 bg-black" : "translate-x-0 bg-white"
-                                }`}
-                              />
-                            </button>
-                          </div>
-
-                          <button
-                            onClick={handleManualToggleWebPip}
-                            className={`w-full py-1.5 px-3 rounded-xl text-[10.5px] font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
-                              isWebPipActive
-                                ? "bg-[#1ed760]/20 text-[#1ed760] border border-[#1ed760]/35 hover:bg-[#1ed760]/30"
-                                : "bg-white/10 text-white/90 hover:bg-white/20"
-                            }`}
-                          >
-                            <span
-                              className={`w-1.5 h-1.5 rounded-full ${
-                                isWebPipActive ? "bg-[#1ed760] animate-pulse" : "bg-white/60"
-                              }`}
-                            />
-                            {isWebPipActive
-                              ? "Web PiP Sedang Aktif (Klik untuk Tutup)"
-                              : "Munculkan Melayang dari Browser (PiP)"}
-                          </button>
-                        </div>
                       </div>
                     )}
 
