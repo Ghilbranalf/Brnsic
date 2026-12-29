@@ -15,15 +15,15 @@ export async function GET() {
   } catch {}
 
   return NextResponse.json({
-    version: "4.1.1",
-    versionCode: 29,
-    minVersionCode: 29,
+    version: "4.1.2",
+    versionCode: 30,
+    minVersionCode: 30,
     releaseDate: "2026-12-29",
-    title: "Pembaruan Brnsic v4.1.1",
-    notes: "Perbaikan hasil audit v4.1.1: Pencarian lirik & autocomplete lebih presisi (lagu resmi selalu di atas cover/reupload), kualitas audio Otomatis lebih hemat kuota & anti-buffering saat video disembunyikan, dan deteksi lubang kamera Display.getCutout() di semua ROM Android (MIUI/HyperOS/OneUI/ColorOS) agar Dynamic Island makin presisi.",
+    title: "Pembaruan Brnsic v4.1.2",
+    notes: "Pembaruan v4.1.2: Tampilan Dynamic Island saat dipencet diperbarui total — bebas tertindih kamera punch-hole, timeline ramping inline ala iOS (4dp), header judul lega, 5 tombol kontrol vektor simetris dengan animasi tekan, dan morph keluar dari kapsul atas lebih halus.",
     apkUrl: "/Brnsic.apk",
     apkSize,
     forceUpdate: true,
-    buildId: "20261229-audit-polish-v411"
+    buildId: "20261229-expanded-island-v412"
   });
 }

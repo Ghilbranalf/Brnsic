@@ -177,7 +177,7 @@ export default function WebDynamicIsland({
   const topOffset = position === "center" && !isCompactLaptop ? 8 : 62;
 
   const anchorStyle: React.CSSProperties =
-    expanded || position === "center"
+    position === "center"
       ? { top: `${topOffset}px`, left: "50%", transform: "translateX(-50%)" }
       : position === "left"
       ? { top: `${topOffset}px`, left: "16px" }
@@ -373,22 +373,30 @@ export default function WebDynamicIsland({
               </div>
             </div>
 
-            {/* Live Zero-Lag Timeline powered by playbackClock */}
-            <div className={isShortScreen ? "mt-2.5" : "mt-3.5"}>
+            {/* Live Zero-Lag Inline iOS-Style Timeline powered by playbackClock */}
+            <div className={isShortScreen ? "mt-3" : "mt-3.5"}>
               <PlaybackTime clock={playbackClock}>
                 {(time) => {
                   const clamped = Math.max(0, Math.min(safeDuration, time));
                   const pct = (clamped / safeDuration) * 100;
                   const remaining = Math.max(0, safeDuration - clamped);
                   return (
-                    <div>
-                      <div className="relative flex items-center h-4 group/seek">
-                        <div className="w-full h-1 rounded-full bg-white/18 overflow-hidden">
+                    <div className="flex items-center gap-2.5">
+                      <span className="text-[10.5px] font-medium text-white/50 tabular-nums min-w-[28px]">
+                        {formatClock(clamped)}
+                      </span>
+                      <div className="relative flex-1 flex items-center h-5 group/seek">
+                        <div className="w-full h-[4px] rounded-full bg-white/18 overflow-hidden group-hover/seek:h-[5px] transition-all">
                           <div
                             className="h-full bg-white rounded-full transition-[width] duration-150"
                             style={{ width: `${pct}%` }}
                           />
                         </div>
+                        <span
+                          aria-hidden="true"
+                          style={{ left: `calc(${pct}% - 5px)` }}
+                          className="pointer-events-none absolute w-2.5 h-2.5 rounded-full bg-white shadow-[0_0_8px_rgba(255,255,255,0.65)] opacity-85 group-hover/seek:opacity-100 group-hover/seek:scale-110 transition-transform"
+                        />
                         <input
                           type="range"
                           min={0}
@@ -400,10 +408,9 @@ export default function WebDynamicIsland({
                           className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
                         />
                       </div>
-                      <div className="flex items-center justify-between text-[10.5px] font-medium text-white/50 tabular-nums mt-0.5">
-                        <span>{formatClock(clamped)}</span>
-                        <span>-{formatClock(remaining)}</span>
-                      </div>
+                      <span className="text-[10.5px] font-medium text-white/50 tabular-nums min-w-[32px] text-right">
+                        -{formatClock(remaining)}
+                      </span>
                     </div>
                   );
                 }}
