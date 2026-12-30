@@ -6102,12 +6102,37 @@ export default function BrnsicMusicPage() {
   }, [isPlaying, currentTrack.title, currentTrack.duration]);
 
   // 8b. Native Windows Desktop App (Electron) Frameless Dynamic Island Bridge
+  const desktopIslandActivatedRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (!currentUser) {
+      desktopIslandActivatedRef.current = false;
+    } else if (isPlaying || isLoadingSong) {
+      desktopIslandActivatedRef.current = true;
+    }
+  }, [currentUser, isPlaying, isLoadingSong]);
+
   useEffect(() => {
     if (typeof window === "undefined") return;
     const desktop = (window as any).BrnsicDesktop;
     if (!desktop?.isDesktop) return;
 
     const pushState = () => {
+      const isActive =
+        Boolean(currentUser) &&
+        isDynamicIslandEnabled &&
+        (desktopIslandActivatedRef.current || isPlayingRef.current || isLoadingSong);
+
+      if (!isActive) {
+        desktop.updateState({
+          active: false,
+          title: "",
+          artist: "",
+          isPlaying: false,
+          isLoading: false
+        });
+        return;
+      }
+
       const track = currentTrackRef.current;
       const coverUrl = track?.cover?.startsWith("http")
         ? track.cover
@@ -6115,6 +6140,7 @@ export default function BrnsicMusicPage() {
         ? `${window.location.origin}${track.cover}`
         : `${window.location.origin}/icon-512.png`;
       desktop.updateState({
+        active: true,
         id: track?.id || "",
         title: track?.title || "",
         artist: track?.artist || "",
@@ -6132,7 +6158,7 @@ export default function BrnsicMusicPage() {
       if (isPlayingRef.current) pushState();
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [currentTrack, isPlaying, isLoadingSong, likedSongIds, playbackClock]);
+  }, [currentUser, isDynamicIslandEnabled, currentTrack, isPlaying, isLoadingSong, likedSongIds, playbackClock]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;

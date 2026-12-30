@@ -34,6 +34,7 @@ let settings = {
 };
 
 let latestState = {
+  active: false,
   id: "",
   title: "",
   artist: "",
@@ -123,7 +124,7 @@ function positionIslandWindow() {
 
 function ensureIslandOnTop() {
   if (!islandWindow || islandWindow.isDestroyed()) return;
-  if (!settings.enabled) return;
+  if (!settings.enabled || !latestState.active) return;
   const hasTrack = Boolean(latestState.title && latestState.title.trim().length > 0);
   if (!hasTrack) return;
   positionIslandWindow();
@@ -140,11 +141,11 @@ function ensureIslandOnTop() {
 function syncIslandVisibility() {
   if (!islandWindow || islandWindow.isDestroyed()) return;
   const hasTrack = Boolean(latestState.title && latestState.title.trim().length > 0);
-  const shouldShow = settings.enabled && hasTrack;
+  const shouldShow = settings.enabled && Boolean(latestState.active) && hasTrack;
 
   if (shouldShow) {
     ensureIslandOnTop();
-  } else if (islandWindow.isVisible() && !settings.enabled) {
+  } else if (islandWindow.isVisible()) {
     islandWindow.hide();
   }
 }
