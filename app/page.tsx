@@ -1590,7 +1590,7 @@ export default function BrnsicMusicPage() {
   const [isAlbumLoopMode, setIsAlbumLoopMode] = useState<boolean>(false);
 
   // 4. Dedicated Queue Engine (Solves endless repeating loop!)
-  const [activeQueue, setActiveQueue] = useState<any[]>(DEFAULT_CATALOG);
+  const [activeQueue, setActiveQueue] = useState<any[]>([]);
   const [activeQueueIndex, setActiveQueueIndex] = useState<number>(0);
   const [relatedQueue, setRelatedQueue] = useState<any[]>([]);
   const [activeAlbumTracks, setActiveAlbumTracks] = useState<any[]>([]);
@@ -1620,6 +1620,7 @@ export default function BrnsicMusicPage() {
   // 7. Charts & Navigation State
   const [indonesiaTop50, setIndonesiaTop50] = useState<TrendingSong[]>([]);
   const [mostPlayedIndonesia, setMostPlayedIndonesia] = useState<TrendingSong[]>([]);
+  const [userMostPlayedTracks, setUserMostPlayedTracks] = useState<any[]>([]);
   const [viralIndonesia, setViralIndonesia] = useState<TrendingSong[]>([]);
   const [globalTrending, setGlobalTrending] = useState<TrendingSong[]>([]);
   const [popularArtists, setPopularArtists] = useState<TrendingArtist[]>([]);
@@ -1922,9 +1923,99 @@ export default function BrnsicMusicPage() {
       }
       if (combined.length > 0) {
         setTopArtistShelfTracks(combined);
+        // Replace default Gala Bunga Matahari placeholder with user's OWN chosen artist track if they haven't played yet
+        try {
+          const alreadyPlayed = localStorage.getItem("brnsic_has_user_played") === "true";
+          if (!alreadyPlayed && !isPlayingRef.current) {
+            const firstUserTrack = normalizeSong(combined[0]);
+            setCurrentTrack(firstUserTrack);
+            currentTrackRef.current = firstUserTrack;
+            localStorage.setItem("brnsic_cached_track", JSON.stringify(firstUserTrack));
+          }
+        } catch (e) {}
       }
     });
   }, [userPreferredArtists, topArtistName]);
+
+  // Load & sync per-user real "Sering Diputar" tracks (from albums/songs the user actually selected & played)
+  useEffect(() => {
+    try {
+      const cached = localStorage.getItem("brnsic_user_most_played_v1");
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed)) {
+          setUserMostPlayedTracks(parsed);
+        }
+      }
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    if (!currentUser?.id) return;
+    const token = typeof window !== "undefined" ? localStorage.getItem("brnsic_auth_token") : null;
+    const headers: Record<string, string> = {};
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+
+    fetch("/api/user/activity", { headers, credentials: "include" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!data || !Array.isArray(data.mostPlayed) || data.mostPlayed.length === 0) return;
+        setUserMostPlayedTracks((prev) => {
+          const map = new Map<string, any>();
+          const keyOf = (s: any) =>
+            `${(s.title || "").toLowerCase().trim()}::${(s.artist || "").toLowerCase().trim()}`;
+          for (const item of prev) {
+            const k = keyOf(item);
+            if (k !== "::") map.set(k, item);
+          }
+          for (const row of data.mostPlayed) {
+            const k = keyOf(row);
+            if (k === "::") continue;
+            const existing = map.get(k);
+            const mergedCount = Math.max(Number(existing?.playCount || 0), Number(row.playCount || 1));
+            map.set(k, {
+              ...existing,
+              ...row,
+              cover: row.cover || existing?.cover || "",
+              album: row.album || existing?.album || "Single",
+              playCount: mergedCount,
+              plays: `${mergedCount}x diputar`,
+              lastPlayedAt: Math.max(Number(existing?.lastPlayedAt || 0), Number(row.lastPlayedAt || 0))
+            });
+          }
+          const sorted = Array.from(map.values())
+            .sort((a, b) => (b.playCount || 0) - (a.playCount || 0) || (b.lastPlayedAt || 0) - (a.lastPlayedAt || 0))
+            .slice(0, 40);
+          try {
+            localStorage.setItem("brnsic_user_most_played_v1", JSON.stringify(sorted));
+          } catch {}
+          return sorted;
+        });
+      })
+      .catch(() => {});
+  }, [currentUser?.id]);
+
+  // Effective "Sering Diputar": 100% driven by tracks THIS user actually played from albums/playlists/search,
+  // or tracks from the user's chosen artists right after onboarding — NEVER hardcoded Bernadya/Sal Priadi/Raim Laode!
+  const effectiveMostPlayed = useMemo(() => {
+    const filterDisliked = (list: any[]) =>
+      list.filter((s: any) => {
+        const titleLower = (s.title || s.trackName || "").toLowerCase().trim();
+        return titleLower && !dislikedSongIds.includes(s.id) && !dislikedSongIds.includes(titleLower);
+      });
+
+    const userPlayed = filterDisliked(userMostPlayedTracks);
+    if (userPlayed.length > 0) {
+      return userPlayed;
+    }
+
+    // Before first play: if user chose artists in onboarding, preview songs from their own chosen artists
+    if (userPreferredArtists.length > 0 && topArtistShelfTracks.length > 0) {
+      return filterDisliked(topArtistShelfTracks).slice(0, 20);
+    }
+
+    return [];
+  }, [userMostPlayedTracks, userPreferredArtists, topArtistShelfTracks, dislikedSongIds]);
 
   // Real-time AI Mood Sentiment & Listening Habit Analyzer (Detects melancholy, nostalgia, energy, chill)
   const currentMoodInsight: MoodInsight = useMemo(() => {
@@ -1935,8 +2026,8 @@ export default function BrnsicMusicPage() {
   const activeMoodInfo = useMemo(() => {
     if (homeFilter === "most-played") {
       return {
-        title: "Lagu Paling Sering Diputar di Indonesia",
-        description: "Daftar lagu yang paling banyak diputar dan dicari pecinta musik Indonesia hari ini.",
+        title: "Sering Kamu Putar",
+        description: "Lagu dari album dan artis yang paling sering kamu pilih dan putar di Brnsic.",
         vector: [0.35, 0.85, 0.75, 0.85, 0.95, 0.4, 0.6, 0.4, 0.4, 0.4, 0.5, 0.95] as FeatureVector
       };
     }
@@ -1999,7 +2090,7 @@ export default function BrnsicMusicPage() {
   const homeMlRanked = useMemo(() => {
     let rawPool: any[] = [];
     if (homeFilter === "most-played") {
-      rawPool = [...mostPlayedIndonesia];
+      rawPool = [...effectiveMostPlayed];
     } else if (homeFilter === "viral") {
       rawPool = [...viralIndonesia];
     } else {
@@ -2042,8 +2133,8 @@ export default function BrnsicMusicPage() {
         // Blend user's preferred artists + related/chart discovery for a balanced Daily Mix feel
         const isIndo = lowerPrefs.some((p) => /sal|bernadya|hindia|nadin|tulus|sheila|dewa|mahalini|tiara|denny|juicy|lomba/i.test(p));
         const chartDiscovery = isIndo
-          ? [...indonesiaTop50, ...mostPlayedIndonesia, ...globalTrending]
-          : [...globalTrending, ...indonesiaTop50, ...mostPlayedIndonesia];
+          ? [...indonesiaTop50, ...effectiveMostPlayed, ...globalTrending]
+          : [...globalTrending, ...indonesiaTop50, ...effectiveMostPlayed];
 
         if (primaryArtistTracks.length > 0) {
           rawPool = [...primaryArtistTracks, ...secondaryArtistTracks, ...chartDiscovery];
@@ -2052,8 +2143,8 @@ export default function BrnsicMusicPage() {
         }
       } else {
         rawPool = [
-          ...indonesiaTop50,
           ...globalTrending,
+          ...indonesiaTop50,
           ...viralIndonesia
         ];
       }
@@ -2082,15 +2173,19 @@ export default function BrnsicMusicPage() {
         diversityWeight: 0.35
       }
     );
-  }, [homeFilter, userPreferredArtists, topArtistName, topArtistShelfTracks, mostPlayedIndonesia, indonesiaTop50, viralIndonesia, globalTrending, activeMoodInfo, dislikedSongIds, userTaste.artistWeights, userTaste.playCounts]);
+  }, [homeFilter, userPreferredArtists, topArtistName, topArtistShelfTracks, effectiveMostPlayed, indonesiaTop50, viralIndonesia, globalTrending, activeMoodInfo, dislikedSongIds, userTaste.artistWeights, userTaste.playCounts]);
 
   const homeMix = useMemo(() => {
     if (homeFilter !== "all") return [];
-    const fallback = DEFAULT_CATALOG.filter((track) =>
+    const liveFallback = [...globalTrending, ...indonesiaTop50].filter((track: any) =>
+      !dislikedSongIds.includes(track.id) && !dislikedSongIds.includes((track.title || "").toLowerCase().trim())
+    );
+    const catalogFallback = DEFAULT_CATALOG.filter((track) =>
       !dislikedSongIds.includes(track.id) && !dislikedSongIds.includes(track.title.toLowerCase().trim())
     );
-    return (homeMlRanked.length ? homeMlRanked : fallback).slice(0, 10).map(normalizeSong);
-  }, [homeFilter, homeMlRanked, dislikedSongIds]);
+    const chosen = homeMlRanked.length ? homeMlRanked : liveFallback.length ? liveFallback : catalogFallback;
+    return chosen.slice(0, 10).map(normalizeSong);
+  }, [homeFilter, homeMlRanked, globalTrending, indonesiaTop50, dislikedSongIds]);
 
   // Player State Synchronization Refs (prevents stale closure looping & skips)
   const isPlayingRef = useRef<boolean>(false);
@@ -2890,8 +2985,11 @@ export default function BrnsicMusicPage() {
                 localStorage.removeItem("brnsic_cached_top_artist_tracks");
                 localStorage.removeItem("brnsic_selected_artists");
                 localStorage.removeItem("brnsic_onboarding_done");
+                localStorage.removeItem("brnsic_user_most_played_v1");
+                localStorage.removeItem("brnsic_has_user_played");
                 playedSongTitlesRef.current.clear();
                 recentHistoryRef.current = [];
+                setUserMostPlayedTracks([]);
                 setRelatedQueue([]);
                 setActiveQueue([]);
                 activeQueueRef.current = [];
@@ -3484,6 +3582,57 @@ export default function BrnsicMusicPage() {
       return updated;
     });
 
+    if (action === "play" || action === "replay") {
+      const cleanTitle = (song.title || song.trackName || "").trim();
+      if (cleanTitle) {
+        setUserMostPlayedTracks((prev) => {
+          const key = `${cleanTitle.toLowerCase()}::${artist.toLowerCase()}`;
+          const existingIdx = prev.findIndex(
+            (item: any) =>
+              `${(item.title || "").toLowerCase().trim()}::${(item.artist || "").toLowerCase().trim()}` === key
+          );
+          const next = [...prev];
+          if (existingIdx >= 0) {
+            const existing = next[existingIdx];
+            const count = Number(existing.playCount || 1) + 1;
+            next[existingIdx] = {
+              ...existing,
+              id: song.id || existing.id,
+              cover: song.cover || song.artworkUrl100 || existing.cover || "",
+              album: song.album || existing.album || "Single",
+              duration: song.duration || existing.duration || 210,
+              youtubeId: song.youtubeId || existing.youtubeId,
+              playCount: count,
+              plays: `${count}x diputar`,
+              lastPlayedAt: Date.now()
+            };
+          } else {
+            next.push({
+              id: song.id || `played-${Date.now().toString(36)}`,
+              title: cleanTitle,
+              artist,
+              album: song.album || "Single",
+              cover: song.cover || song.artworkUrl100 || "",
+              duration: song.duration || 210,
+              youtubeId: song.youtubeId,
+              playCount: 1,
+              plays: "1x diputar",
+              lastPlayedAt: Date.now()
+            });
+          }
+          next.sort(
+            (a: any, b: any) =>
+              (b.playCount || 0) - (a.playCount || 0) || (b.lastPlayedAt || 0) - (a.lastPlayedAt || 0)
+          );
+          const trimmed = next.slice(0, 40);
+          try {
+            localStorage.setItem("brnsic_user_most_played_v1", JSON.stringify(trimmed));
+          } catch {}
+          return trimmed;
+        });
+      }
+    }
+
     // Deep Learning Online Weight Gradient Update
     setUserTasteVector((prevVec) =>
       trainUserVectorOnInteraction(
@@ -3521,10 +3670,11 @@ export default function BrnsicMusicPage() {
           songId,
           title: song.title || song.trackName,
           artist,
+          album: song.album || "",
           genre: song.genre,
           cover: song.cover || currentTrack?.cover || "",
           action,
-          duration: currentTrack?.duration || 210,
+          duration: song.duration || currentTrack?.duration || 210,
           listenSeconds: Math.floor(currentTimeRef.current)
         })
       })
@@ -4571,6 +4721,7 @@ export default function BrnsicMusicPage() {
       localStorage.removeItem("brnsic_liked_songs");
       localStorage.removeItem("brnsic_user_playlists");
       localStorage.removeItem("brnsic_user_taste_v1");
+      localStorage.removeItem("brnsic_user_most_played_v1");
       localStorage.removeItem("brnsic_cached_track");
       localStorage.removeItem("brnsic_cached_queue");
       localStorage.removeItem("brnsic_cached_time");
@@ -4579,6 +4730,7 @@ export default function BrnsicMusicPage() {
       localStorage.removeItem("brnsic_onboarding_done");
       localStorage.removeItem("brnsic_cached_top_artist_tracks");
       localStorage.removeItem("brnsic_last_user_id");
+      localStorage.removeItem("brnsic_has_user_played");
     } catch (e) {}
     try {
       if (nativeAudioRef.current) {
@@ -4604,6 +4756,7 @@ export default function BrnsicMusicPage() {
     activeQueueRef.current = [];
     activeQueueIndexRef.current = 0;
     setActiveQueueIndex(0);
+    setUserMostPlayedTracks([]);
     setUserTaste(DEFAULT_INITIAL_TASTE);
     setUserTasteVector(buildUserTasteVector([], []));
     setCurrentUser(null);
@@ -4622,15 +4775,24 @@ export default function BrnsicMusicPage() {
     }
     setIsOnboardingSubmitting(true);
     try {
-      const nextArtistWeights = { ...userTaste.artistWeights };
+      const hasRealPlayHistory = (userTaste.totalPlays || 0) > 0;
+      const nextArtistWeights: Record<string, number> = hasRealPlayHistory
+        ? { ...userTaste.artistWeights }
+        : {};
       selectedOnboardingArtists.forEach((a) => {
         nextArtistWeights[a] = (nextArtistWeights[a] || 0) + 6;
       });
 
-      const nextGenreWeights = { ...(userTaste.genreWeights || {}) };
+      const nextGenreWeights: Record<string, number> = hasRealPlayHistory
+        ? { ...(userTaste.genreWeights || {}) }
+        : {};
       selectedOnboardingGenres.forEach((g) => {
         nextGenreWeights[g] = (nextGenreWeights[g] || 0) + 6;
       });
+
+      const nextLikedArtists = hasRealPlayHistory
+        ? Array.from(new Set([...userTaste.likedArtists, ...selectedOnboardingArtists]))
+        : Array.from(new Set(selectedOnboardingArtists));
 
       const persona = derivePersona(nextArtistWeights, selectedOnboardingGenres);
       const updatedTaste: TasteProfile = {
@@ -4638,13 +4800,13 @@ export default function BrnsicMusicPage() {
         persona,
         artistWeights: nextArtistWeights,
         genreWeights: nextGenreWeights,
-        likedArtists: Array.from(new Set([...userTaste.likedArtists, ...selectedOnboardingArtists])),
+        likedArtists: nextLikedArtists,
         selectedGenres: selectedOnboardingGenres
       };
 
       setUserTaste(updatedTaste);
       const nextVector = buildUserTasteVector(
-        Array.from(new Set([...userTaste.likedArtists, ...selectedOnboardingArtists])),
+        nextLikedArtists,
         selectedOnboardingGenres
       );
       setUserTasteVector(nextVector);
@@ -9713,7 +9875,15 @@ export default function BrnsicMusicPage() {
                       </div>
                       <div className="min-w-0">
                         <div className="text-xs font-bold text-white truncate">Sering Diputar</div>
-                        <div className="text-[10px] text-[#b3b3b3]">Bernadya, Hindia</div>
+                        <div className="text-[10px] text-[#b3b3b3] truncate">
+                          {effectiveMostPlayed.length > 0
+                            ? effectiveMostPlayed
+                                .slice(0, 2)
+                                .map((s: any) => s.artist)
+                                .filter(Boolean)
+                                .join(", ")
+                            : "Dari album pilihanmu"}
+                        </div>
                       </div>
                     </button>
 
@@ -9778,13 +9948,13 @@ export default function BrnsicMusicPage() {
 
                 <div className="min-w-0 flex-1 text-center sm:text-left">
                   <span className="text-xs font-bold uppercase tracking-wider text-white">
-                    Playlist Publik
+                    {currentView === "most-played-indo" ? "Pilihan Kamu" : "Playlist Publik"}
                   </span>
                   <h1 className="text-3xl sm:text-5xl font-black text-white my-2 tracking-tight">
                     {currentView === "top50-indo"
                       ? "Top 50 - Indonesia"
                       : currentView === "most-played-indo"
-                      ? "Lagu Paling Sering Diputar"
+                      ? "Sering Kamu Putar"
                       : currentView === "viral-indo"
                       ? "Viral 50 - Indonesia"
                       : "Top 50 - Global"}
@@ -9793,7 +9963,7 @@ export default function BrnsicMusicPage() {
                     {currentView === "top50-indo"
                       ? "Peringkat harian lagu yang paling banyak diputar di Indonesia. Diperbarui otomatis setiap 15 menit."
                       : currentView === "most-played-indo"
-                      ? "Peringkat lagu yang paling sering diputar oleh seluruh pendengar Brnsic berdasarkan pencatatan database real-time."
+                      ? "Lagu dari album dan artis yang paling sering kamu pilih dan putar sendiri di Brnsic."
                       : "Lagu viral media sosial dan trending chart."}
                   </p>
                   <div className="text-xs text-[#b3b3b3] mt-2 flex items-center justify-center sm:justify-start gap-2">
@@ -9802,7 +9972,7 @@ export default function BrnsicMusicPage() {
                       {currentView === "top50-indo"
                         ? `${indonesiaTop50.length || 50} lagu`
                         : currentView === "most-played-indo"
-                        ? `${mostPlayedIndonesia.length} lagu`
+                        ? `${effectiveMostPlayed.length} lagu`
                         : `${viralIndonesia.length || 15} lagu`}
                     </span>
                   </div>
@@ -9817,7 +9987,7 @@ export default function BrnsicMusicPage() {
                       currentView === "top50-indo"
                         ? indonesiaTop50
                         : currentView === "most-played-indo"
-                        ? mostPlayedIndonesia
+                        ? effectiveMostPlayed
                         : currentView === "viral-indo"
                         ? viralIndonesia
                         : globalTrending;
@@ -9838,7 +10008,7 @@ export default function BrnsicMusicPage() {
                       currentView === "top50-indo"
                         ? indonesiaTop50
                         : currentView === "most-played-indo"
-                        ? mostPlayedIndonesia
+                        ? effectiveMostPlayed
                         : currentView === "viral-indo"
                         ? viralIndonesia
                         : globalTrending;
@@ -9874,7 +10044,7 @@ export default function BrnsicMusicPage() {
                     currentView === "top50-indo"
                       ? indonesiaTop50
                       : currentView === "most-played-indo"
-                      ? mostPlayedIndonesia
+                      ? effectiveMostPlayed
                       : currentView === "viral-indo"
                       ? viralIndonesia
                       : globalTrending;
@@ -9887,9 +10057,9 @@ export default function BrnsicMusicPage() {
                             <polygon points="5 3 19 12 5 21 5 3"></polygon>
                           </svg>
                         </div>
-                        <p className="text-base font-bold text-white mb-1">Riwayat Telah Direset &amp; Siap Mencatat Real-Time</p>
+                        <p className="text-base font-bold text-white mb-1">Belum Ada Lagu yang Sering Kamu Putar</p>
                         <p className="text-xs max-w-sm mx-auto text-white/60">
-                          Mulai putar lagu apa saja di Brnsic sekarang! Setiap lagu yang diputar akan langsung dicatat ke database Supabase dan membentuk urutan lagu paling sering diputar secara nyata.
+                          Pilih dan putar lagu dari album atau artis favoritmu! Setiap lagu yang kamu putar akan langsung tampil otomatis di daftar ini.
                         </p>
                       </div>
                     );
@@ -10158,9 +10328,13 @@ export default function BrnsicMusicPage() {
                   {
                     title: "Sering Diputar",
                     subtitle:
-                      mostPlayedIndonesia.length > 0
-                        ? mostPlayedIndonesia.slice(0, 2).map((s: any) => s.artist).join(", ")
-                        : "Belum ada riwayat",
+                      effectiveMostPlayed.length > 0
+                        ? effectiveMostPlayed
+                            .slice(0, 2)
+                            .map((s: any) => s.artist)
+                            .filter(Boolean)
+                            .join(", ")
+                        : "Dari album pilihanmu",
                     icon: (
                       <div aria-hidden="true" className="size-9 bg-white/10 rounded-lg flex items-center justify-center text-white flex-shrink-0">
                         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
@@ -10343,7 +10517,8 @@ export default function BrnsicMusicPage() {
                 </div>
               </section>
 
-              {/* SHELF 2: LAGU PALING SERING DIPUTAR DI INDONESIA */}
+              {/* SHELF 2: SERING KAMU PUTAR (Dari album & lagu yang benar-benar dipilih pengguna) */}
+              {effectiveMostPlayed.length > 0 && (
               <section>
                 <div className="flex items-start sm:items-end justify-between gap-3 mb-4">
                   <div className="min-w-0 flex-1">
@@ -10351,10 +10526,10 @@ export default function BrnsicMusicPage() {
                       onClick={() => setCurrentView("most-played-indo")}
                       className="text-xl sm:text-2xl font-bold text-white hover:underline cursor-pointer leading-tight"
                     >
-                      Lagu Paling Sering Diputar di Indonesia
+                      Sering Kamu Putar
                     </h2>
                     <p className="text-xs text-[#b3b3b3] mt-1 line-clamp-2 sm:line-clamp-none">
-                      Data tangga lagu real-time streaming pecinta musik Indonesia hari ini
+                      Lagu dari album &amp; artis pilihanmu yang paling sering diputar
                     </p>
                   </div>
                   <span
@@ -10366,7 +10541,7 @@ export default function BrnsicMusicPage() {
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3 sm:gap-4">
-                  {(mostPlayedIndonesia.length > 0 ? mostPlayedIndonesia : indonesiaTop50).slice(0, 6).map(
+                  {effectiveMostPlayed.slice(0, 6).map(
                     (t: any, i) => (
                       <div
                         key={t.id || i}
@@ -10411,6 +10586,7 @@ export default function BrnsicMusicPage() {
                   )}
                 </div>
               </section>
+              )}
 
               {/* SHELF 3: TOP GLOBAL DUNIA */}
               <section>
@@ -13472,8 +13648,14 @@ export default function BrnsicMusicPage() {
 
                   const preferred = userPreferredArtists.filter((a) => !isInvalid(a));
                   const combinedList = Array.from(new Set([...weighted, ...preferred]));
-                  const fallbackList = ["XXXTENTACION", "Martin Garrix", "Bernadya", "Hindia"];
-                  const displayArtists = (combinedList.length > 0 ? combinedList : fallbackList).slice(0, 4);
+                  if (combinedList.length === 0) {
+                    return (
+                      <div className="col-span-4 text-center py-3 text-[11px] text-white/45 bg-white/5 rounded-xl border border-white/5">
+                        Putar lagu dari album favoritmu untuk menampilkan artis teratasmu.
+                      </div>
+                    );
+                  }
+                  const displayArtists = combinedList.slice(0, 4);
 
                   return displayArtists.map((artistName) => {
                     const matchOnboarding = ONBOARDING_ARTISTS.find(

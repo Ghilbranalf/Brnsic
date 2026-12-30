@@ -18,9 +18,14 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Format data tidak valid" }, { status: 400 });
     }
 
-    // Build seeded taste profile
-    const artistWeights: Record<string, number> = { ...(user.taste?.artistWeights || {}) };
-    const genreWeights: Record<string, number> = { ...(user.taste?.genreWeights || {}) };
+    // Build seeded taste profile strictly from the user's own selections on fresh onboarding
+    const hasRealPlayHistory = (user.taste?.totalPlays || 0) > 0;
+    const artistWeights: Record<string, number> = hasRealPlayHistory
+      ? { ...(user.taste?.artistWeights || {}) }
+      : {};
+    const genreWeights: Record<string, number> = hasRealPlayHistory
+      ? { ...(user.taste?.genreWeights || {}) }
+      : {};
 
     for (const artist of selectedArtists) {
       if (typeof artist === "string" && artist.trim()) {
@@ -38,7 +43,9 @@ export async function POST(req: Request) {
       ...user.taste,
       artistWeights,
       genreWeights,
-      likedArtists: Array.from(new Set([...(user.taste?.likedArtists || []), ...selectedArtists])),
+      likedArtists: hasRealPlayHistory
+        ? Array.from(new Set([...(user.taste?.likedArtists || []), ...selectedArtists]))
+        : Array.from(new Set(selectedArtists)),
       persona: derivePersona(artistWeights, genreWeights)
     };
 
@@ -57,7 +64,7 @@ export async function POST(req: Request) {
       success: true,
       user: toSafeUser(updated)
     });
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error("Onboarding error:", err);
     return NextResponse.json({ error: "Gagal memproses onboarding" }, { status: 500 });
   }

@@ -140,11 +140,11 @@ export const derivePersona = (weights: Record<string, number>, genres?: Record<s
 
 export const defaultTasteForUser = (name: string): TasteProfile => ({
   userSeed: `brnsic-${Date.now().toString(36)}`,
-  persona: "Penjelajah Musik Indonesia & Global",
-  artistWeights: { "Sal Priadi": 3, "Bernadya": 3, "Sheila On 7": 2 },
-  genreWeights: { "Pop Indonesia": 3, "Indie Lokal": 3 },
+  persona: "Penjelajah Musik",
+  artistWeights: {},
+  genreWeights: {},
   playCounts: {},
-  likedArtists: ["Sal Priadi", "Bernadya", "Sheila On 7"],
+  likedArtists: [],
   totalPlays: 0
 });
 
