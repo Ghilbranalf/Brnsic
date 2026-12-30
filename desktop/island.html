@@ -81,7 +81,7 @@
 
     .island-shell.expanded {
       width: 382px;
-      height: 186px;
+      height: 162px;
       border-radius: 34px;
       border-color: rgba(255, 255, 255, 0.12);
       box-shadow:
@@ -618,16 +618,6 @@
             </svg>
           </button>
         </div>
-
-        <!-- Position & Collapse Handle -->
-        <div class="exp-footer">
-          <div class="pos-group">
-            <button class="pos-btn" data-pos="left">Kiri</button>
-            <button class="pos-btn active" data-pos="center">Tengah</button>
-            <button class="pos-btn" data-pos="right">Kanan</button>
-          </div>
-          <button id="handleBtn" class="handle-bar" title="Lipat"></button>
-        </div>
       </div>
     </div>
   </div>
@@ -652,7 +642,6 @@
     const likeBtn = document.getElementById("likeBtn");
     const likeSvg = document.getElementById("likeSvg");
     const playBtn = document.getElementById("playBtn");
-    const posBtns = Array.from(document.querySelectorAll(".pos-btn"));
 
     let expanded = false;
     let isSeeking = false;
@@ -905,7 +894,6 @@
       e.stopPropagation();
       setExpanded(false);
     });
-    document.getElementById("handleBtn").addEventListener("click", () => setExpanded(false));
     document.getElementById("expCoverBtn").addEventListener("click", () => window.IslandBridge?.focusApp());
     document.getElementById("expMeta").addEventListener("click", () => window.IslandBridge?.focusApp());
     document.getElementById("openAppBtn").addEventListener("click", () => {
@@ -936,13 +924,6 @@
       window.IslandBridge?.sendAction("seek", val);
     });
 
-    posBtns.forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const pos = btn.dataset.pos;
-        if (pos) window.IslandBridge?.changePosition(pos);
-      });
-    });
-
     // IPC Subscriptions
     window.IslandBridge?.onState((nextState) => {
       if (!nextState) return;
@@ -953,7 +934,6 @@
     window.IslandBridge?.onPosition((pos) => {
       stage.classList.remove("pos-left", "pos-center", "pos-right");
       stage.classList.add("pos-" + (pos || "center"));
-      posBtns.forEach((b) => b.classList.toggle("active", b.dataset.pos === pos));
     });
 
     // Verify syntax & initialize default view

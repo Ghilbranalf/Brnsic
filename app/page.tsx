@@ -8226,7 +8226,6 @@ export default function BrnsicMusicPage() {
             onToggleLike={() => toggleLike(currentTrack.id)}
             onSeek={handleSeekSeconds}
             onOpenFullscreen={() => setIsZoomed(true)}
-            onChangePosition={handleChangeIslandPosition}
           />
         )}
 
@@ -10775,9 +10774,12 @@ export default function BrnsicMusicPage() {
                                         <span className="text-[11px] bg-[#1ed760] text-black font-extrabold px-2.5 py-0.5 rounded-full flex-shrink-0">
                                           Artis
                                         </span>
-                                        <span className="text-xs text-[#b3b3b3] font-semibold truncate">
-                                          {searchTopResult.artist || "Penyanyi Populer"}
-                                        </span>
+                                        {searchTopResult.artist &&
+                                          !/^(artis|artist)$/i.test(String(searchTopResult.artist).trim()) && (
+                                            <span className="text-xs text-[#b3b3b3] font-semibold truncate">
+                                              {searchTopResult.artist}
+                                            </span>
+                                          )}
                                       </div>
                                     </div>
                                     {/* Play Artist Discography Button */}

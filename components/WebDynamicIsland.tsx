@@ -28,7 +28,6 @@ interface WebDynamicIslandProps {
   onToggleLike: () => void;
   onSeek: (seconds: number) => void;
   onOpenFullscreen: () => void;
-  onChangePosition: (pos: "left" | "center" | "right") => void;
 }
 
 const DEFAULT_WAVE_COLOR = "#E5E7EB";
@@ -210,8 +209,7 @@ export default function WebDynamicIsland({
   onNext,
   onToggleLike,
   onSeek,
-  onOpenFullscreen,
-  onChangePosition
+  onOpenFullscreen
 }: WebDynamicIslandProps) {
   const [expanded, setExpanded] = useState(false);
   const [trackAnnouncement, setTrackAnnouncement] = useState(false);
@@ -665,39 +663,6 @@ export default function WebDynamicIsland({
                   <line x1="3" y1="21" x2="10" y2="14" />
                 </svg>
               </button>
-            </div>
-
-            {/* Footer: Position + Native Windows Desktop App Download */}
-            <div className="mt-3 pt-2.5 border-t border-white/10 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1" role="group" aria-label="Posisi Dynamic Island">
-                {(["left", "center", "right"] as const).map((pos) => (
-                  <button
-                    key={pos}
-                    type="button"
-                    onClick={() => onChangePosition(pos)}
-                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold transition cursor-pointer ${
-                      position === pos
-                        ? "bg-white text-black"
-                        : "bg-white/8 text-white/60 hover:text-white hover:bg-white/15"
-                    }`}
-                  >
-                    {pos === "left" ? "Kiri" : pos === "center" ? "Tengah" : "Kanan"}
-                  </button>
-                ))}
-              </div>
-
-              <a
-                href="/api/download/desktop"
-                title="Unduh Aplikasi Brnsic Desktop Windows (.exe) agar Dynamic Island juga melayang tanpa bingkai di luar browser"
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold bg-white/10 hover:bg-[#1ed760] text-white hover:text-black transition cursor-pointer"
-              >
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                  <polyline points="7 10 12 15 17 10" />
-                  <line x1="12" y1="15" x2="12" y2="3" />
-                </svg>
-                App Windows
-              </a>
             </div>
           </div>
         )}
